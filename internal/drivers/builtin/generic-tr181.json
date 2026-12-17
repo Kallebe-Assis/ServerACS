@@ -1,0 +1,61 @@
+{
+  "slug": "generic-tr181",
+  "name": "Genérico TR-181 (Device:2)",
+  "status": "generic",
+  "data_model": "tr181",
+  "manufacturer": "",
+  "product_class": "",
+  "firmware": "",
+  "priority": -100,
+  "version": "1",
+  "notes": "Melhor esforço para qualquer CPE TR-181. Sinal óptico pelo objeto padrão Device.Optical (milésimos de dBm) ou por parâmetros de fabricante.",
+  "collect": [
+    "Device.DeviceInfo.",
+    "Device.ManagementServer.",
+    "Device.Optical.",
+    "Device.PPP.Interface.",
+    "Device.IP.Interface.",
+    "Device.Hosts.",
+    "Device.WiFi.SSID.",
+    "Device.WiFi.AccessPoint.",
+    "Device.WiFi.Radio."
+  ],
+  "map": {
+    "rx_power":        {"paths": ["Device.Optical.Interface.*.OpticalSignalLevel", "*.RXPower", "*.RxPower", "*Optical*.RxPower*"], "transform": "auto_dbm"},
+    "tx_power":        {"paths": ["Device.Optical.Interface.*.TransmitOpticalLevel", "*.TXPower", "*.TxPower", "*Optical*.TxPower*"], "transform": "auto_dbm"},
+    "temperature":     {"paths": ["Device.DeviceInfo.TemperatureStatus.TemperatureSensor.*.Value", "*Optical*.Temperature", "*.TransceiverTemperature"], "transform": "temp_auto"},
+    "uptime_s":        {"paths": ["Device.DeviceInfo.UpTime"], "transform": "int"},
+    "cpu_pct":         {"paths": ["Device.DeviceInfo.ProcessStatus.CPUUsage"], "transform": "percent"},
+    "mem_total":       {"paths": ["Device.DeviceInfo.MemoryStatus.Total"], "transform": "int"},
+    "mem_free":        {"paths": ["Device.DeviceInfo.MemoryStatus.Free"], "transform": "int"},
+    "pppoe_username":  {"paths": ["Device.PPP.Interface.*.Username"], "transform": "string", "prefer_nonempty": true},
+    "pppoe_status":    {"paths": ["Device.PPP.Interface.*.ConnectionStatus"], "transform": "string", "prefer": "Connected"},
+    "pppoe_uptime_s":  {"paths": ["Device.PPP.Interface.*.X_*Uptime*", "Device.PPP.Interface.*.Uptime"], "transform": "int", "prefer_nonzero": true},
+    "wan_ip":          {"paths": ["Device.PPP.Interface.*.IPCP.LocalIPAddress", "Device.IP.Interface.*.IPv4Address.*.IPAddress"], "transform": "ip", "public_first": true},
+    "wan_rx_bytes":    {"paths": ["Device.PPP.Interface.*.Stats.BytesReceived"], "transform": "int", "prefer_nonzero": true},
+    "wan_tx_bytes":    {"paths": ["Device.PPP.Interface.*.Stats.BytesSent"], "transform": "int", "prefer_nonzero": true},
+    "software_version":{"paths": ["Device.DeviceInfo.SoftwareVersion"], "transform": "string"},
+    "hardware_version":{"paths": ["Device.DeviceInfo.HardwareVersion"], "transform": "string"},
+    "conn_req_url":    {"paths": ["Device.ManagementServer.ConnectionRequestURL"], "transform": "string"},
+    "inform_interval": {"paths": ["Device.ManagementServer.PeriodicInformInterval"], "transform": "int"}
+  },
+  "hosts": {
+    "table": "Device.Hosts.Host.",
+    "mac": "PhysAddress", "hostname": "HostName", "ip": "IPAddress", "interface": "Layer1Interface", "active": "Active"
+  },
+  "wifi": {
+    "mode": "tr181",
+    "table": "Device.WiFi.AccessPoint.",
+    "clients": "AssociatedDeviceNumberOfEntries", "enabled": "Enable"
+  },
+  "write": {
+    "inform_interval": "Device.ManagementServer.PeriodicInformInterval",
+    "inform_enable": "Device.ManagementServer.PeriodicInformEnable",
+    "conn_req_user": "Device.ManagementServer.ConnectionRequestUsername",
+    "conn_req_pass": "Device.ManagementServer.ConnectionRequestPassword"
+  },
+  "diagnostics": {
+    "ping": "Device.IP.Diagnostics.IPPing.",
+    "traceroute": "Device.IP.Diagnostics.TraceRoute."
+  }
+}

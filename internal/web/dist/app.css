@@ -1,0 +1,35 @@
+:root{--bg:#0f1420;--panel:#171e2e;--panel2:#1e2739;--line:#2a3550;--text:#e6ebf5;--muted:#8b97b0;--acc:#4f8cff;--ok:#2fbf71;--warn:#e9a23b;--bad:#e5484d;--r:10px}
+*{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--acc);text-decoration:none}button,input,select{font:inherit}
+.center{display:flex;align-items:center;justify-content:center;min-height:100vh;flex-direction:column;gap:12px;padding:16px}
+.muted{color:var(--muted)}.small{font-size:12px}.mono{font-family:ui-monospace,Consolas,monospace}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:18px}
+.auth{width:100%;max-width:380px}.auth h1{margin:0 0 4px;font-size:22px}.brand{color:var(--acc);font-weight:700;letter-spacing:.5px}
+label{display:block;margin:12px 0 4px;color:var(--muted);font-size:12px}
+input,select{width:100%;padding:9px 11px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--text)}
+input:focus,select:focus{outline:2px solid var(--acc);outline-offset:-1px}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--text);cursor:pointer}
+.btn:hover{border-color:var(--acc)}.btn.primary{background:var(--acc);border-color:var(--acc);color:#fff}.btn.danger{border-color:var(--bad);color:#ffb4b6}
+.btn:disabled{opacity:.5;cursor:default}.btn.block{width:100%;justify-content:center;margin-top:16px}
+.err{color:#ffb4b6;margin-top:10px;min-height:1em}.okmsg{color:#9be3bb;margin-top:10px}
+.layout{display:flex;min-height:100vh}.side{width:210px;background:var(--panel);border-right:1px solid var(--line);padding:16px 10px;flex-shrink:0}
+.side .brand{display:block;padding:4px 10px 16px;font-size:17px}.side a{display:block;padding:8px 10px;border-radius:8px;color:var(--text)}
+.side a.active,.side a:hover{background:var(--panel2)}.side .who{margin-top:24px;padding:10px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
+.main{flex:1;padding:22px;min-width:0}.main h2{margin:0 0 16px;font-size:20px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px;margin-bottom:18px}
+.kpi .v{font-size:26px;font-weight:600}.kpi .l{color:var(--muted);font-size:12px}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--muted);font-weight:500;font-size:12px}tr.click{cursor:pointer}tr.click:hover td{background:var(--panel2)}
+.tbl{overflow:auto}.toolbar{display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap}.toolbar input{max-width:320px}.toolbar select{max-width:200px}
+.pill{display:inline-block;padding:2px 8px;border-radius:99px;font-size:12px;background:var(--panel2);border:1px solid var(--line)}
+.pill.online{color:#9be3bb;border-color:#2f7a52}.pill.offline{color:#c3c9d6}.pill.critical_signal{color:#ffb4b6;border-color:#8a3436}
+.pill.generic{color:#f3cf8b;border-color:#7d5a1d}.pill.done{color:#9be3bb}.pill.failed,.pill.expired{color:#ffb4b6}.pill.queued,.pill.running{color:#f3cf8b}
+.grid2{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}
+.kv{display:grid;grid-template-columns:150px 1fr;gap:6px 12px}.kv div:nth-child(odd){color:var(--muted)}
+.tabs{display:flex;gap:4px;margin:16px 0 12px;border-bottom:1px solid var(--line)}.tabs a{padding:8px 12px;color:var(--muted);border-bottom:2px solid transparent}
+.tabs a.active{color:var(--text);border-color:var(--acc)}
+.actions{display:flex;gap:8px;flex-wrap:wrap}.chart{width:100%;height:160px}
+.copy{display:flex;gap:6px}.copy input{flex:1}
+.banner{padding:10px 14px;border-radius:8px;margin-bottom:14px;background:#3a2c10;border:1px solid #7d5a1d;color:#f3cf8b}
+.field{max-width:520px;margin:0 auto;padding:14px}.field .big{font-size:30px;font-weight:700}
+@media(max-width:760px){.layout{flex-direction:column}.side{width:auto}.side a{display:inline-block}.side .who{display:none}.kv{grid-template-columns:120px 1fr}}

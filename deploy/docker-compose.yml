@@ -1,0 +1,110 @@
+# QuasarACS — instalado e atualizado pela Central NQ (scripts/install.sh). Não edite: é substituído a cada
+# atualização. Ajustes ficam no .env (o instalador preserva senhas e chaves geradas na 1.ª instalação).
+#
+# Serviços: cwmp (porta das CPEs), api (painel), worker (grava no banco), postgres, redis e caddy (só com
+# domínio HTTPS, perfil "https").
+x-qacs-env: &qacs-env
+  QACS_DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable
+  QACS_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+  QACS_SESSION_SECRET: ${QACS_SESSION_SECRET}
+  QACS_DATA_KEY: ${QACS_DATA_KEY}
+  QACS_TIER: ${QACS_TIER:-2000}
+  QACS_WORKERS: ${QACS_WORKERS:-4}
+  QACS_CPE_NETWORKS: ${QACS_CPE_NETWORKS:-100.64.0.0/10,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+  QACS_TRUSTED_PROXIES: ${QACS_TRUSTED_PROXIES:-}
+  QACS_LICENSE_KEY: ${QACS_LICENSE_KEY:-}
+  QACS_CENTRAL_URL: ${QACS_CENTRAL_URL:-}
+  QACS_CENTRAL_PUBKEY: ${QACS_CENTRAL_PUBKEY:-}
+  TZ: ${TZ:-America/Sao_Paulo}
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+x-qacs: &qacs
+  image: ${QACS_IMAGE:?defina QACS_IMAGE}
+  restart: unless-stopped
+  logging: *logging
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+
+services:
+  cwmp:
+    <<: *qacs
+    environment:
+      <<: *qacs-env
+      QACS_ROLE: cwmp
+    ports:
+      - "${QACS_CWMP_BIND:-0.0.0.0}:${QACS_CWMP_PORT:-7547}:7547"
+
+  api:
+    <<: *qacs
+    environment:
+      <<: *qacs-env
+      QACS_ROLE: api
+    ports:
+      - "${QACS_PANEL_BIND:-0.0.0.0}:${QACS_PANEL_PORT:-8090}:8090"
+    volumes:
+      - data:/var/lib/quasaracs
+
+  worker:
+    <<: *qacs
+    environment:
+      <<: *qacs-env
+      QACS_ROLE: worker
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    command: ["postgres", "-c", "shared_buffers=${PG_SHARED_BUFFERS:-256MB}", "-c", "max_connections=200",
+              "-c", "wal_compression=on", "-c", "checkpoint_timeout=15min"]
+    shm_size: 256mb
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    logging: *logging
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD}", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+
+  caddy:
+    image: caddy:2.8.4-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    logging: *logging
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [api]
+
+volumes:
+  data:
+  pgdata:
+  redis:
+  caddy_data:
+  caddy_config:

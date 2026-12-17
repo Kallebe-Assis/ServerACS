@@ -1,0 +1,59 @@
+{
+  "slug": "generic-tr098",
+  "name": "Genérico TR-098 (InternetGatewayDevice)",
+  "status": "generic",
+  "data_model": "tr098",
+  "manufacturer": "",
+  "product_class": "",
+  "firmware": "",
+  "priority": -100,
+  "version": "1",
+  "notes": "Melhor esforço para qualquer CPE TR-098. Lê os parâmetros padrão e procura os de fabricante (X_*) por nome. Sinal óptico em unidade desconhecida é convertido por heurística (auto_dbm).",
+  "collect": [
+    "InternetGatewayDevice.DeviceInfo.",
+    "InternetGatewayDevice.ManagementServer.",
+    "InternetGatewayDevice.WANDevice.",
+    "InternetGatewayDevice.LANDevice.1.Hosts.",
+    "InternetGatewayDevice.LANDevice.1.WLANConfiguration."
+  ],
+  "map": {
+    "rx_power":        {"paths": ["*.RXPower", "*.RxPower", "*.RxOpticalPower", "*.RXOpticalPower", "*Optical*.RxPower*", "*Optical*.RXPower*"], "transform": "auto_dbm"},
+    "tx_power":        {"paths": ["*.TXPower", "*.TxPower", "*.TxOpticalPower", "*.TXOpticalPower", "*Optical*.TxPower*", "*Optical*.TXPower*"], "transform": "auto_dbm"},
+    "temperature":     {"paths": ["*WANDevice.*.Temperature", "*WANDevice.*.TransceiverTemperature", "*DeviceInfo.*Temperature*"], "transform": "temp_auto"},
+    "uptime_s":        {"paths": ["InternetGatewayDevice.DeviceInfo.UpTime"], "transform": "int"},
+    "cpu_pct":         {"paths": ["InternetGatewayDevice.DeviceInfo.ProcessStatus.CPUUsage", "InternetGatewayDevice.DeviceInfo.*CPUUsage", "InternetGatewayDevice.DeviceInfo.*CpuUsage", "InternetGatewayDevice.DeviceInfo.*CPU*Usage*"], "transform": "percent"},
+    "mem_total":       {"paths": ["InternetGatewayDevice.DeviceInfo.MemoryStatus.Total", "InternetGatewayDevice.DeviceInfo.*MemTotal*", "InternetGatewayDevice.DeviceInfo.*TotalMem*"], "transform": "int"},
+    "mem_free":        {"paths": ["InternetGatewayDevice.DeviceInfo.MemoryStatus.Free", "InternetGatewayDevice.DeviceInfo.*MemFree*", "InternetGatewayDevice.DeviceInfo.*FreeMem*"], "transform": "int"},
+    "mem_pct":         {"paths": ["InternetGatewayDevice.DeviceInfo.*MemUsage", "InternetGatewayDevice.DeviceInfo.*MemoryUsage", "InternetGatewayDevice.DeviceInfo.*RAMUsage*"], "transform": "percent"},
+    "pppoe_username":  {"paths": ["InternetGatewayDevice.WANDevice.*.WANConnectionDevice.*.WANPPPConnection.*.Username"], "transform": "string", "prefer_nonempty": true},
+    "pppoe_status":    {"paths": ["InternetGatewayDevice.WANDevice.*.WANConnectionDevice.*.WANPPPConnection.*.ConnectionStatus"], "transform": "string", "prefer": "Connected"},
+    "pppoe_uptime_s":  {"paths": ["InternetGatewayDevice.WANDevice.*.WANConnectionDevice.*.WANPPPConnection.*.Uptime"], "transform": "int", "prefer_nonzero": true},
+    "wan_ip":          {"paths": ["InternetGatewayDevice.WANDevice.*.WANConnectionDevice.*.WANPPPConnection.*.ExternalIPAddress", "InternetGatewayDevice.WANDevice.*.WANConnectionDevice.*.WANIPConnection.*.ExternalIPAddress"], "transform": "ip"},
+    "mac_wan":         {"paths": ["InternetGatewayDevice.WANDevice.*.WANConnectionDevice.*.WANPPPConnection.*.MACAddress", "InternetGatewayDevice.WANDevice.*.WANConnectionDevice.*.WANIPConnection.*.MACAddress"], "transform": "mac"},
+    "wan_rx_bytes":    {"paths": ["InternetGatewayDevice.WANDevice.*.WANConnectionDevice.*.WANPPPConnection.*.Stats.EthernetBytesReceived", "InternetGatewayDevice.WANDevice.*.WANCommonInterfaceConfig.TotalBytesReceived"], "transform": "int", "prefer_nonzero": true},
+    "wan_tx_bytes":    {"paths": ["InternetGatewayDevice.WANDevice.*.WANConnectionDevice.*.WANPPPConnection.*.Stats.EthernetBytesSent", "InternetGatewayDevice.WANDevice.*.WANCommonInterfaceConfig.TotalBytesSent"], "transform": "int", "prefer_nonzero": true},
+    "software_version":{"paths": ["InternetGatewayDevice.DeviceInfo.SoftwareVersion"], "transform": "string"},
+    "hardware_version":{"paths": ["InternetGatewayDevice.DeviceInfo.HardwareVersion"], "transform": "string"},
+    "conn_req_url":    {"paths": ["InternetGatewayDevice.ManagementServer.ConnectionRequestURL"], "transform": "string"},
+    "inform_interval": {"paths": ["InternetGatewayDevice.ManagementServer.PeriodicInformInterval"], "transform": "int"}
+  },
+  "hosts": {
+    "table": "InternetGatewayDevice.LANDevice.1.Hosts.Host.",
+    "mac": "MACAddress", "hostname": "HostName", "ip": "IPAddress", "interface": "InterfaceType", "active": "Active"
+  },
+  "wifi": {
+    "mode": "tr098",
+    "table": "InternetGatewayDevice.LANDevice.1.WLANConfiguration.",
+    "ssid": "SSID", "clients": "TotalAssociations", "channel": "Channel", "enabled": "Enable", "standard": "Standard"
+  },
+  "write": {
+    "inform_interval": "InternetGatewayDevice.ManagementServer.PeriodicInformInterval",
+    "inform_enable": "InternetGatewayDevice.ManagementServer.PeriodicInformEnable",
+    "conn_req_user": "InternetGatewayDevice.ManagementServer.ConnectionRequestUsername",
+    "conn_req_pass": "InternetGatewayDevice.ManagementServer.ConnectionRequestPassword"
+  },
+  "diagnostics": {
+    "ping": "InternetGatewayDevice.IPPingDiagnostics.",
+    "traceroute": "InternetGatewayDevice.TraceRouteDiagnostics."
+  }
+}

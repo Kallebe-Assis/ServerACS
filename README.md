@@ -1,0 +1,773 @@
+# QuasarACS
+
+**Servidor ACS TR-069 (CWMP) para provedores de internet.** O QuasarACS conversa com as ONTs, ONUs e roteadores
+Wi-Fi dos assinantes pelo protocolo TR-069. Ele recebe os informes periódicos de cada CPE, lê o sinal óptico, o
+PPPoE, o Wi-Fi, os dispositivos conectados e a CPU e memória, guarda tudo por 30 dias e deixa o suporte agir na
+hora: sincronizar, ping, traceroute e reiniciar.
+
+> **Em uma frase:** o técnico aponta a CPE para o ACS uma vez, e daí em diante o provedor vê o sinal e a saúde
+> dessa CPE no painel, com histórico, sem precisar entrar nela nem ligar para o cliente.
+
+É instalado, atualizado e licenciado pela **Central NQ**, no mesmo modelo do NetQuasar (família "VM com Docker").
+O produto se chama **QuasarACS**; o repositório é `Kallebe-Assis/ServerACS` e a imagem `ghcr.io/kallebe-assis/serveracs`.
+
+Este README descreve **o sistema inteiro, item por item**: cada tela, o que ela faz, como funciona por trás, como
+instalar e como resolver problemas. Ele foi escrito a partir do código da versão **0.1.0** (dezembro de 2026).
+O projeto completo, com todas as decisões (D1 a D33) e as fases seguintes, está em
+[`roteiro_server_ACS.md`](roteiro_server_ACS.md).
+
+---
+
+## Índice
+
+1. [O que o QuasarACS faz (e o que ainda não faz)](#1-o-que-o-quasaracs-faz-e-o-que-ainda-não-faz)
+2. [Onde ele fica no ecossistema](#2-onde-ele-fica-no-ecossistema)
+3. [Primeiros passos: do servidor vazio à primeira CPE](#3-primeiros-passos-do-servidor-vazio-à-primeira-cpe)
+4. [Como é usar a interface](#4-como-é-usar-a-interface)
+5. [Tela por tela](#5-tela-por-tela)
+6. [Como uma CPE conversa com o ACS (sessão CWMP)](#6-como-uma-cpe-conversa-com-o-acs-sessão-cwmp)
+7. [O que é coletado e como vira métrica](#7-o-que-é-coletado-e-como-vira-métrica)
+8. [O que o ACS grava nas CPEs](#8-o-que-o-acs-grava-nas-cpes)
+9. [Ações leves](#9-ações-leves)
+10. [Vínculo CPE ↔ assinante](#10-vínculo-cpe--assinante)
+11. [Drivers](#11-drivers)
+12. [Usuários, perfis e segurança](#12-usuários-perfis-e-segurança)
+13. [Licença e Central NQ](#13-licença-e-central-nq)
+14. [Arquitetura técnica](#14-arquitetura-técnica)
+15. [Banco de dados, fila e retenção](#15-banco-de-dados-fila-e-retenção)
+16. [Instalação, atualização e desinstalação](#16-instalação-atualização-e-desinstalação)
+17. [Configuração (variáveis de ambiente)](#17-configuração-variáveis-de-ambiente)
+18. [Escala: faixas de 500 a 50.000 CPEs](#18-escala-faixas-de-500-a-50000-cpes)
+19. [Desenvolvimento e testes](#19-desenvolvimento-e-testes)
+20. [Mapa de rotas (interface e API)](#20-mapa-de-rotas-interface-e-api)
+21. [Resolução de problemas](#21-resolução-de-problemas)
+22. [Situação da versão e próximos passos](#22-situação-da-versão-e-próximos-passos)
+
+---
+
+## 1. O que o QuasarACS faz (e o que ainda não faz)
+
+| Faz na versão 0.1.0 | Fica para depois |
+|---|---|
+| Recebe os informes TR-069 de qualquer CPE TR-098 ou TR-181 | Configurar Wi-Fi, PPPoE ou VLAN pelo painel (fase 2) |
+| Lê sinal RX/TX, temperatura, PPPoE, IP WAN, Wi-Fi, dispositivos, CPU, memória, tempo ligado | Provisionamento automático (ZTP) e presets (fase 2) |
+| Guarda **todas** as leituras por 30 dias (sem resumir) e apaga depois | Atualização de firmware (OTA) (fase 2) |
+| Marca CPE **online**, **offline** e **sinal crítico** | Tela de alertas e aviso para o NetQuasar |
+| Vincula a CPE ao assinante pelo **login PPPoE** lido dela | Busca do assinante no ERP (HubSoft, IXC) |
+| Sincronizar agora, Ping, Traceroute e Reiniciar | Ação em massa |
+| Grava só duas coisas na CPE: o **intervalo de informe** e as **credenciais de Connection Request** | Qualquer outra escrita na CPE |
+| Painel com login, 2FA, perfis, auditoria, Adoção e Modo Campo | Backup de configuração na Central |
+| Licença pela Central NQ, com as métricas do ACS no check-in | Drivers de cada marca (feitos na bancada, com CPE real) |
+
+Escolha consciente do roteiro: **na v1 o ACS é para coletar métricas, não para gerenciar as CPEs.** Por isso ele
+quase não escreve nada nelas.
+
+---
+
+## 2. Onde ele fica no ecossistema
+
+| Sistema | Papel |
+|---|---|
+| **Central NQ** | Cadastra o projeto QuasarACS, vincula ao plano e ao cliente, instala e atualiza pelo SSH, emite a licença e recebe as métricas do ACS a cada 5 minutos |
+| **QuasarACS** (este repositório) | Roda numa VM Debian dentro da rede do provedor, fala com as CPEs na porta 7547 e mostra o painel na porta 8090 |
+| **NetQuasar** | Monitoramento da rede. A integração (tela da ONU com os dados do ACS, alertas ópticos) é de uma fase seguinte |
+| **CPEs** | ONTs, ONUs e roteadores dos assinantes, que abrem a conexão com o ACS |
+
+```
+                       ┌───────────── Central NQ ─────────────┐
+                       │ instala/atualiza (SSH) · licença      │
+                       └───────▲───────────────────┬───────────┘
+              check-in 5 min   │                   │ install.sh / update
+              (licença +       │                   ▼
+               métricas)   ┌───┴──────────── VM Debian (QuasarACS) ───────────────┐
+                           │  api (painel 8090) ── worker ── PostgreSQL           │
+ CPEs ── 7547 (TR-069) ──► │  cwmp ──────────────► Redis (fila) ──► worker        │
+ (rede CGNAT 100.64/10)    └──────────────────────────────────────────────────────┘
+```
+
+A VM precisa ter rota para a rede das CPEs (normalmente `100.64.0.0/10` pelo concentrador), porque o ACS também
+chama as CPEs (Connection Request) quando alguém pede uma ação.
+
+---
+
+## 3. Primeiros passos: do servidor vazio à primeira CPE
+
+1. **Na Central NQ**, tela **Projetos**: cadastrar o QuasarACS com o repositório do GitHub e o token. Clicar em
+   **Identificar**: a Central lê o `nq-project.json` e preenche pacote, scripts, pasta (`/opt/quasaracs`), porta
+   (`8090`) e imagem (`ghcr.io/kallebe-assis/serveracs`).
+2. Vincular o projeto ao plano ou ao cliente e cadastrar o servidor (VM Debian 12, de preferência).
+3. **Instalar**. A Central envia o instalador, a imagem, o token do registro e a chave de licença. O instalador
+   verifica o servidor, instala o Docker se faltar, gera senhas e chaves, sobe os containers e espera o painel
+   responder.
+4. Abrir `http://<ip-da-vm>:8090`. Aparece o **assistente do primeiro acesso**: criar o administrador. Ao terminar,
+   o sistema cria as **credenciais do ACS** (usuário `acs` e uma senha aleatória de 20 caracteres) e abre a tela
+   **Adoção**.
+5. Na tela **Adoção**, copiar a **URL do ACS**, o **usuário** e a **senha**.
+6. Numa CPE de teste, em *TR-069 / ACS / Gerenciamento remoto*: preencher URL, usuário e senha, ligar o informe
+   periódico e deixar o Connection Request em branco.
+7. Em poucos segundos a CPE aparece em **CPEs**. O ACS coleta tudo, grava o intervalo de informe certo e cria as
+   credenciais de Connection Request dela.
+8. Depois disso, cada CPE do parque é adotada aos poucos, pelo técnico em campo ou por acesso remoto.
+
+---
+
+## 4. Como é usar a interface
+
+- **Menu lateral** com as telas que o seu perfil pode ver. Embaixo: seu nome, seu perfil e **Sair**.
+- No celular o menu vira uma linha no topo.
+- Tema escuro, sem build de front-end: HTML, CSS e JavaScript ficam dentro do binário.
+- **Situação da CPE** aparece como etiqueta colorida: verde *Online*, cinza *Offline*, vermelha *Sinal crítico*.
+  CPE atendida por driver genérico mostra a etiqueta amarela *genérico*.
+- Tempos relativos ("há 3 min") nas listas e data completa nos detalhes.
+- Se a licença estiver bloqueada, qualquer tela vira **Acesso suspenso**, com o motivo e o botão **Verificar
+  novamente**. As CPEs continuam sendo atendidas.
+- Sessão de 12 horas renovada enquanto você usa. Sair encerra a sessão no servidor.
+
+---
+
+## 5. Tela por tela
+
+### 5.1 Assistente do primeiro acesso
+Só aparece enquanto não existe nenhum usuário. Pede nome, e-mail e senha (mínimo 8 caracteres, repetida). Cria o
+**Administrador**, as credenciais do ACS e já entra no painel. Uma segunda tentativa recebe "a configuração inicial
+já foi feita".
+
+### 5.2 Entrar
+E-mail e senha. Se o usuário tem 2FA ligado, aparece o campo do **código do autenticador**. Limite de 10 tentativas
+a cada 10 minutos por IP. Mensagem igual para e-mail inexistente e senha errada.
+
+### 5.3 Painel (`/`)
+Números do parque: **CPEs**, **Online** (inclui as de sinal crítico), **Sinal crítico**, **Offline**, **Sem
+vínculo**, **Informes por minuto** e **Fila** (mensagens esperando o worker). Tabela **Por fabricante** (10 maiores).
+Sem nenhuma CPE ainda, mostra um aviso que leva para **Adoção**.
+
+### 5.4 CPEs (`/cpes`)
+Lista paginada (50 por página, mais recentes primeiro). Colunas: situação, serial, fabricante e modelo, login PPPoE,
+assinante, sinal RX, IP do último informe, último informe.
+
+- **Busca** (com pausa de 0,3 s): serial, login PPPoE, MAC WAN, IP do informe, IP WAN, modelo ou nome do assinante.
+- **Filtro**: Todas, Online, Sinal crítico, Offline, Sem vínculo, Driver genérico.
+- Clicar na linha abre os detalhes.
+
+### 5.5 Detalhes da CPE (`/cpes/<id>`)
+Título com fabricante, modelo, serial e situação. Botões de ação conforme o perfil: **Sincronizar agora**,
+**Ping**, **Traceroute**, **Reiniciar** (pede confirmação: o cliente fica sem internet de 1 a 3 minutos). Ping e
+Traceroute pedem o destino (padrão `8.8.8.8`). A resposta diz se a CPE foi chamada agora ou se a ação roda no
+próximo informe. Abas:
+
+| Aba | Conteúdo |
+|---|---|
+| **Geral** | *Fibra e conexão:* sinal RX e TX, temperatura, PPPoE e estado, tempo conectado do PPPoE, IP WAN, IP do informe, MAC WAN. *Equipamento:* assinante e origem do vínculo, firmware, hardware, modelo de dados, driver, tempo ligado, CPU e memória, último informe, intervalo de informe, situação do Connection Request, primeira vez vista. *Wi-Fi:* cada rede com banda, canal e clientes. *Vínculo manual* (perfil com `cpes.link`) |
+| **Histórico** | Gráficos de sinal RX, temperatura, dispositivos ativos e CPU em 24 horas, 7 dias ou 30 dias, com o número de leituras |
+| **Dispositivos** | Hosts da LAN e do Wi-Fi: ativo, nome, MAC, IP, interface, visto pela última vez |
+| **Ações** | Últimas 50 ações: tipo e destino, situação (na fila, rodando, concluída, falhou, venceu), quem pediu, quando e o resultado |
+| **Eventos** | Últimos 200 eventos (ver [§15.3](#153-eventos-da-cpe)) |
+
+### 5.6 Adoção (`/adocao`) — perfil com `settings.manage`
+Mostra o que o técnico digita na CPE, com botões **Copiar** e **Mostrar** (senha):
+
+- **URL do ACS**: a configurada ou, se vazia, `http://<endereço do painel>:<porta CWMP>/`.
+- **Usuário** e **Senha** do ACS.
+- Informe periódico ligado (o ACS ajusta o intervalo) e Connection Request em branco.
+- Lembrete da porta e das redes de onde as CPEs podem falar.
+
+Configurações na mesma tela: URL mostrada aos técnicos, **intervalo de informe** (60 a 86.400 s; o padrão vem da
+faixa), **sinal crítico** e **sinal de atenção** em dBm, **aceitar Basic** (só CPE antiga sem Digest) e **gravar
+credenciais de Connection Request**. **Gerar nova senha do ACS** troca a senha (as CPEs já configuradas precisam da
+nova). Mudar o intervalo faz cada CPE receber o valor novo na próxima sessão.
+
+### 5.7 Drivers (`/drivers`)
+Lista os drivers: nome e slug, situação (homologado, comunidade, genérico), modelo de dados, padrões de fabricante e
+classe, origem (embutido ou enviado) e quantas CPEs usam cada um. Com `drivers.manage`: **Importar driver ou
+pacote** (arquivo JSON), **Exportar** e **Apagar** (só os enviados). Ver [§11](#11-drivers).
+
+### 5.8 Usuários (`/usuarios`) — `users.manage`
+Tabela com nome, e-mail, perfil (troca direto na lista), 2FA, ativo e último login. Ações: **Desativar/Ativar**
+(desativar derruba as sessões), **Nova senha** (derruba as sessões) e **Zerar 2FA**. Formulário **Novo usuário**.
+Ninguém desativa a si mesmo nem troca o próprio perfil.
+
+### 5.9 Auditoria (`/auditoria`) — `audit.view`
+Últimos 100 registros: quando, quem, IP, ação, situação e detalhe. Guardada por 30 dias. Ver [§12.4](#124-auditoria).
+
+### 5.10 Sistema (`/sistema`)
+Versão e commit, última migração do banco, porta CWMP (e se tem HTTPS), faixa de CPEs, informes por minuto, fila e
+disco livre. Cartão **Licença**: situação, cliente, plano, último contato com a Central, validade e último erro.
+**Verificar agora** (com `settings.manage`) faz um check-in na hora.
+
+### 5.11 Minha conta (`/conta`)
+**Trocar senha** (pede a atual) e **Verificação em duas etapas**: *Ligar* mostra a chave para o aplicativo
+autenticador (Google Authenticator, Authy, Microsoft Authenticator) e pede um código para confirmar; *Desligar* pede
+um código atual.
+
+### 5.12 Modo Campo (`/campo`) — `field.use`
+Tela para o celular do técnico. Um campo de busca (mínimo 4 caracteres): **serial da etiqueta**, **login PPPoE** ou
+**MAC**. Cada resultado mostra modelo, situação, serial, **sinal RX em destaque**, sinal TX, há quanto tempo
+informou, PPPoE e assinante, e o botão **Sincronizar agora** (com `cpes.sync`). Se nada aparece, a CPE ainda não foi
+configurada para falar com o ACS.
+
+---
+
+## 6. Como uma CPE conversa com o ACS (sessão CWMP)
+
+A CPE sempre abre a conexão (HTTP POST na porta 7547). Uma sessão típica:
+
+| # | CPE manda | ACS responde | O que acontece por trás |
+|---|---|---|---|
+| 1 | `Inform` sem credencial | `401` com desafio Digest | Nonce assinado e válido por 5 min (vale em qualquer nó cwmp) |
+| 2 | `Inform` com Digest | `InformResponse` + cookie `QACS_SID` | Publica o informe na fila e monta o **plano da sessão** |
+| 3 | POST vazio | `GetParameterValues` | Coleta pelos caminhos do driver |
+| 4 | `GetParameterValuesResponse` | `SetParameterValues` (se precisar) | Publica a coleta; decide o que gravar ([§8](#8-o-que-o-acs-grava-nas-cpes)) |
+| 5 | `SetParameterValuesResponse` | ações pedidas (`Reboot`, diagnóstico) ou `204` | Resultado das gravações vai para a fila |
+| 6 | POST vazio ou resposta | `204 No Content` | Fim da sessão |
+
+Detalhes:
+
+- **Quem pode falar:** só IPs das redes de CPE (`QACS_CPE_NETWORKS`, padrão `100.64.0.0/10`, `10.0.0.0/8`,
+  `172.16.0.0/12`, `192.168.0.0/16`) e o próprio servidor. Os outros recebem `403` (e um registro no log, no máximo
+  um a cada 10 min por IP).
+- **Autenticação:** Digest MD5 com `qop=auth` (e o formato antigo RFC 2069). Basic só se ligado na Adoção. Antes do
+  assistente (sem credenciais) o ACS aceita sem autenticação.
+- **Sessão:** guardada no Redis por 2 minutos sem mensagem. CPE que não guarda cookie é reconhecida pelo IP (cada
+  CPE tem IP próprio na rede do provedor).
+- **Coleta repetida:** se a CPE coletou há menos de 60 s, a sessão não coleta de novo (rajadas de `4 VALUE CHANGE`).
+  `0 BOOTSTRAP`, `1 BOOT`, `6 CONNECTION REQUEST`, CPE nova e **Sincronizar agora** sempre coletam.
+- **CPE que recusa a coleta em lote:** se o `GetParameterValues` com vários caminhos parciais der erro, o ACS pede um
+  caminho por vez e ignora os que ela não tem.
+- **Outros pedidos da CPE:** `TransferComplete`, `AutonomousTransferComplete` e `GetRPCMethods` são respondidos.
+- **Licença bloqueada não afeta esta porta.** As CPEs nunca ficam em erro por causa da licença.
+- **HTTPS opcional** na porta CWMP, servido pelo próprio binário (TLS 1.2 ou mais novo), com
+  `QACS_CWMP_TLS_ADDR`, `QACS_CWMP_TLS_CERT` e `QACS_CWMP_TLS_KEY`.
+
+---
+
+## 7. O que é coletado e como vira métrica
+
+O driver diz quais caminhos pedir (`collect`) e onde achar cada valor (`map`). O resultado são **chaves
+padronizadas**, iguais para todas as marcas:
+
+| Chave | O que é | Onde aparece |
+|---|---|---|
+| `rx_power`, `tx_power` | Sinal óptico em dBm | Lista, detalhes, histórico, Modo Campo, situação "sinal crítico" |
+| `temperature` | Temperatura do transceptor em °C | Detalhes, histórico |
+| `uptime_s` | Tempo ligado | Detalhes, histórico |
+| `cpu_pct`, `mem_pct`, `mem_total`, `mem_free` | Recursos (a % de memória é calculada se a CPE só der total e livre) | Detalhes, histórico |
+| `pppoe_username`, `pppoe_status`, `pppoe_uptime_s` | PPPoE (prefere a conexão com login preenchido e "Connected") | Detalhes, vínculo com assinante |
+| `wan_ip`, `mac_wan` | IP e MAC da WAN (no TR-181 prefere IP público) | Detalhes, busca |
+| `wan_rx_bytes`, `wan_tx_bytes` | Contadores de tráfego da WAN | Histórico |
+| `software_version`, `hardware_version` | Firmware e hardware | Detalhes |
+| `conn_req_url`, `inform_interval` | Endereço de Connection Request e intervalo atual | Ações e gravações |
+| hosts | MAC, nome, IP, interface e ativo de cada dispositivo (até 256) | Aba Dispositivos, histórico |
+| Wi-Fi | SSID, banda (pela faixa de frequência ou canal), canal, ligada e nº de clientes | Detalhes, histórico (clientes 2,4 e 5 GHz) |
+
+**Conversões de unidade** (`transform`): `auto_dbm`, `dbm`, `dbm_div10`, `dbm_div1000`, `uw_to_dbm` (µW),
+`uw01_to_dbm` (0,1 µW), `mw_to_dbm`, `temp_auto`, `percent`, `int`, `string`, `ip`, `mac`, `bool`.
+
+`auto_dbm` é a conversão dos drivers genéricos, para quando a unidade é desconhecida: valor negativo vira dBm,
+décimos ou milésimos de dBm pela grandeza; positivo até 10 é dBm; positivo maior é tratado como potência linear
+(0,1 µW, depois µW), aceitando só resultados entre −45 e +10 dBm. Zero é "sem leitura" (sem fibra). Os drivers de
+cada marca dizem a unidade exata e não dependem dessa adivinhação.
+
+**Situação da CPE**, recalculada a cada coleta:
+- **Sinal crítico**: RX abaixo do limite (padrão −27 dBm, ajustável na Adoção). Gera evento ao entrar e ao sair.
+- **Offline**: sem informe há mais de 3 intervalos de informe (no mínimo 15 minutos). Verificado a cada minuto.
+- **Online**: o resto. Uma CPE offline volta a online no próximo informe.
+
+---
+
+## 8. O que o ACS grava nas CPEs
+
+Só duas coisas, e só quando faltam ou estão diferentes:
+
+**1. Intervalo de informe** (`PeriodicInformInterval` + `PeriodicInformEnable=true`). O valor vem da Adoção (padrão
+pela faixa: 300 s até 2.000 CPEs, 600 s até 10.000, 900 s acima) com uma variação fixa de **±7% por CPE**
+calculada pelo serial, para o parque não informar todo no mesmo segundo. Só grava se o valor atual estiver mais de
+15% longe do desejado.
+
+**2. Credenciais de Connection Request.** Usuário `qacs-<serial em minúsculas>` (até 32 caracteres) e senha
+aleatória de 24 caracteres, diferente em cada CPE. A senha fica cifrada no banco (AES-256-GCM com a
+`QACS_DATA_KEY`) e é usada quando alguém pede uma ação. Pode ser desligado na Adoção.
+
+As duas vão num único `SetParameterValues`. Se a CPE recusar o lote, o ACS tenta cada uma separada e marca como
+**recusada** só a que ela não aceitou (não tenta de novo). Um `0 BOOTSTRAP` (CPE resetada) apaga essas marcas e o
+ACS grava tudo de novo. Toda gravação vira evento `acs_write` e linha na auditoria.
+
+---
+
+## 9. Ações leves
+
+| Ação | Permissão | O que a CPE recebe | Quando termina |
+|---|---|---|---|
+| **Sincronizar agora** | `cpes.sync` | Coleta completa | Ao fim da coleta ("Coleta feita", nº de parâmetros) |
+| **Ping** | `cpes.diagnostics` | `IPPingDiagnostics`: destino, 4 repetições, 3 s | Quando a CPE avisa `8 DIAGNOSTICS COMPLETE` e o ACS lê o resultado |
+| **Traceroute** | `cpes.diagnostics` | `TraceRouteDiagnostics`: destino, 1 tentativa, 5 s, até 30 saltos | Idem |
+| **Reiniciar** | `cpes.reboot` | `Reboot` | Quando a CPE aceita (depois vem o evento `reboot_done`) |
+
+Como uma ação chega à CPE:
+
+1. O painel cria a tarefa (vale por 30 minutos) e registra na auditoria. Não deixa criar duas iguais ao mesmo tempo.
+2. Se o ACS já tem as credenciais de Connection Request dessa CPE, ele a **chama na hora** (GET no endereço que ela
+   informou, com Digest). A CPE abre uma sessão em segundos e a ação roda.
+3. Sem credenciais, ou se a CPE não atender, a ação roda no **próximo informe periódico**.
+4. Se a CPE recusar as credenciais, o ACS limpa a marca e grava credenciais novas na próxima sessão.
+5. Tarefa que não terminou em 30 minutos vira **Venceu** (`cpe_did_not_connect` ou `no_result`).
+
+Por segurança, o Connection Request só é feito para endereços dentro das redes de CPE.
+
+---
+
+## 10. Vínculo CPE ↔ assinante
+
+- **Automático pelo PPPoE:** a cada coleta, o login PPPoE lido da CPE vira a chave do assinante (minúsculas, sem
+  `@domínio`). O assinante é criado se não existir e a CPE fica vinculada (`pelo PPPoE`). Se o login mudar, sai o
+  evento `pppoe_changed`.
+- **Manual:** para CPE sem PPPoE (bridge, IPoE), na aba Geral → *Vínculo manual*, com o login ou código do
+  assinante. Um vínculo manual **nunca** é trocado sozinho. *Voltar ao automático* desfaz.
+- **Sem vínculo:** CPE sem login e sem vínculo manual aparece como *Sem vínculo* (filtro na lista e número no
+  Painel).
+- Nome e código do assinante vêm, por enquanto, do vínculo manual. A busca no ERP é de uma fase seguinte.
+
+---
+
+## 11. Drivers
+
+Cada driver é um arquivo JSON que traduz os parâmetros de uma família de CPEs. Embutidos no binário:
+
+| Driver | Para |
+|---|---|
+| `generic-tr098` | Qualquer CPE `InternetGatewayDevice.` (TR-098). Procura também parâmetros de fabricante (`X_*`) pelo nome |
+| `generic-tr181` | Qualquer CPE `Device.` (TR-181), com o objeto padrão `Device.Optical` |
+
+**Escolha do driver:** primeiro os enviados pelo provedor, depois os embutidos; dentro de cada grupo, o de maior
+prioridade cujos padrões de fabricante (ou OUI), classe, firmware e modelo de dados casam. Sempre sobra um
+genérico. Drivers enviados são relidos do banco a cada minuto pelos três papéis.
+
+**Formato:**
+
+```json
+{
+  "slug": "zte-f670l",                       // minúsculas, números, . _ -  (generic-* é reservado)
+  "name": "ZTE F670L",
+  "status": "community",                     // homologated | community
+  "data_model": "tr098",                     // tr098 | tr181 | "" (qualquer)
+  "manufacturer": "^ZTE", "product_class": "F670", "firmware": "",   // regex, sem maiúsculas/minúsculas
+  "priority": 10,
+  "version": "1",
+  "collect": ["InternetGatewayDevice.DeviceInfo.", "InternetGatewayDevice.WANDevice."],   // 1 a 40 caminhos
+  "map": {
+    "rx_power": {"paths": ["*.X_ZTE-COM_WANPONInterfaceConfig.RXPower"], "transform": "dbm"},
+    "pppoe_username": {"paths": ["*.WANPPPConnection.*.Username"], "transform": "string", "prefer_nonempty": true}
+  },
+  "hosts": {"table": "InternetGatewayDevice.LANDevice.1.Hosts.Host.", "mac": "MACAddress", "hostname": "HostName",
+            "ip": "IPAddress", "interface": "InterfaceType", "active": "Active"},
+  "wifi":  {"mode": "tr098", "table": "InternetGatewayDevice.LANDevice.1.WLANConfiguration.", "ssid": "SSID",
+            "clients": "TotalAssociations", "channel": "Channel", "enabled": "Enable", "standard": "Standard"},
+  "write": {"inform_interval": "…PeriodicInformInterval", "inform_enable": "…PeriodicInformEnable",
+            "conn_req_user": "…ConnectionRequestUsername", "conn_req_pass": "…ConnectionRequestPassword"},
+  "diagnostics": {"ping": "InternetGatewayDevice.IPPingDiagnostics.", "traceroute": "InternetGatewayDevice.TraceRouteDiagnostics."}
+}
+```
+
+(JSON não aceita comentários: os `//` acima são só explicação. O exemplo é ilustrativo, não um driver testado.)
+
+Regras dos campos `map`: `*` casa qualquer trecho (inclusive pontos); a ordem dos caminhos é a prioridade;
+`prefer_nonempty`, `prefer_nonzero`, `prefer` (valor preferido, ex. `"Connected"`) e `public_first` escolhem entre
+várias instâncias.
+
+**Importar** aceita um driver (objeto), uma lista `[...]` ou um pacote `{"drivers": [...]}` com até 500 drivers. Um
+driver inválido recusa o pacote inteiro e diz qual item. **Exportar** baixa o JSON de qualquer driver.
+
+Os drivers das marcas mais comuns (Mercusys, TP-Link, ZTE, Intelbras, Unee e outras desde 2015) serão escritos e
+homologados **com CPEs reais na bancada**: os caminhos de fabricante não foram inventados.
+
+---
+
+## 12. Usuários, perfis e segurança
+
+### 12.1 Perfis prontos
+
+| Permissão | O que libera | Admin | Eng. N2 | Suporte N1 | Técnico | Leitura |
+|---|---|:-:|:-:|:-:|:-:|:-:|
+| `cpes.view` | Ver CPEs, painel, drivers | ✔ | ✔ | ✔ | ✔ | ✔ |
+| `cpes.sync` | Sincronizar agora | ✔ | ✔ | ✔ | ✔ | |
+| `cpes.diagnostics` | Ping e traceroute | ✔ | ✔ | ✔ | ✔ | |
+| `cpes.reboot` | Reiniciar | ✔ | ✔ | ✔ | | |
+| `cpes.link` | Vínculo manual | ✔ | ✔ | ✔ | ✔ | |
+| `cpes.secrets.view` | (reservada: ver segredos da CPE) | ✔ | ✔ | | | |
+| `cpes.tree` | Valores padronizados da última coleta (API) | ✔ | ✔ | | | |
+| `cpes.delete` | Apagar CPE e seu histórico | ✔ | ✔ | | | |
+| `drivers.manage` | Importar, exportar e apagar drivers | ✔ | ✔ | | | |
+| `alerts.manage` | (reservada: alertas) | ✔ | ✔ | | | |
+| `field.use` | Modo Campo | ✔ | ✔ | ✔ | ✔ | |
+| `users.manage` | Usuários e perfis | ✔ | | | | |
+| `settings.manage` | Adoção, configurações, verificar licença | ✔ | | | | |
+| `backups.manage` | (reservada: backups) | ✔ | | | | |
+| `audit.view` | Auditoria | ✔ | ✔ | | | |
+
+As permissões de cada perfil podem ser ajustadas pela API (`PUT /api/v1/roles/{id}`), e o perfil pode exigir 2FA.
+O **Administrador** sempre tem todas (ninguém fica trancado para fora).
+
+### 12.2 Login e sessão
+Senhas com bcrypt (custo 12, 8 a 72 caracteres). Sessão em cookie `qacs_session` (`HttpOnly`, `SameSite=Strict`,
+`Secure` atrás de HTTPS), guardada como hash no banco, 12 horas deslizantes. 2FA por TOTP (RFC 6238, 6 dígitos,
+30 s, aceita a janela anterior e a próxima), segredo cifrado no banco.
+
+### 12.3 Proteções
+- Todo pedido que altera algo precisa do cabeçalho `X-QACS: 1` (a interface manda; um site de fora não consegue).
+- Cabeçalhos de segurança: `Content-Security-Policy` sem script de fora, `X-Frame-Options: DENY`, `nosniff`.
+- A interface escapa todo texto vindo da CPE ou do banco antes de mostrar.
+- Atrás do Caddy (domínio HTTPS), o IP real vem do `X-Forwarded-For` só se o pedido veio de `QACS_TRUSTED_PROXIES`.
+- **Esqueci a senha do administrador:** no servidor, `quasaracs reset-password email@dominio` gera uma senha nova
+  (mostrada uma vez), reativa o usuário e derruba as sessões.
+
+### 12.4 Auditoria
+Registra login (certo e errado), primeiro administrador, troca de senha, 2FA, criação e alteração de usuários e
+perfis, cada ação pedida numa CPE, vínculo manual, exclusão de CPE, importação e exclusão de drivers, mudanças nas
+configurações do ACS (sem a senha) e cada gravação feita nas CPEs. Guarda 30 dias.
+
+---
+
+## 13. Licença e Central NQ
+
+- Na inicialização e a cada 5 minutos (1 minuto enquanto falhar), o papel **api** faz o check-in assinado
+  (`POST {Central}/agent/v1/check`, HMAC com a chave de licença, que nunca trafega) com `"project":"QuasarACS"`,
+  versão, hardware e as **métricas do ACS**: `cpes_total`, `cpes_online`, `cpes_critical`, `cpes_offline`,
+  `informs_per_min`, `queue_backlog`, `disk_free_pct` e `tier`. A Central mostra essas métricas no card «Contato
+  dos projetos» do servidor.
+- A resposta é assinada em Ed25519 pela Central; só vale para esta chave, este projeto e o nonce do pedido.
+- Sem contato, vale a última resposta válida (`license-state.json`) por até **72 horas**.
+- **Bloqueada:** a API responde `403 license_blocked` (menos saúde, estado da licença e situação do assistente) e a
+  interface mostra **Acesso suspenso**. A porta CWMP e o worker **continuam**: as CPEs são atendidas e o histórico
+  não se perde.
+- A imagem oficial é compilada com `LICENSE_ENFORCE=true`: sem chave, o painel fica bloqueado. Em desenvolvimento
+  (sem essa opção e sem chave) a licença fica desligada.
+- A Central entrega `NQ_LICENSE_KEY`, `NQ_PUBLIC_KEY` e `NQ_CENTRAL_URL` ao instalador, que grava
+  `QACS_LICENSE_KEY`, `QACS_CENTRAL_PUBKEY` e `QACS_CENTRAL_URL` no `.env`.
+
+---
+
+## 14. Arquitetura técnica
+
+Um binário Go (`quasaracs`) com três papéis, cada um num container:
+
+| Papel (`QACS_ROLE`) | Porta | Faz |
+|---|---|---|
+| `cwmp` | 7547 (e HTTPS opcional) | Atende as CPEs, conduz as sessões, publica tudo na fila. Lê do banco só o necessário para planejar a sessão |
+| `api` | 8090 | Painel, API `/api/v1`, licença, Connection Request das ações |
+| `worker` | — | Consome a fila e grava no PostgreSQL; manutenção (partições, limpeza, offline, tarefas vencidas) |
+| `all` | as duas | Tudo num processo (desenvolvimento e testes) |
+
+Por que a fila: depois de uma queda de energia, milhares de CPEs informam ao mesmo tempo. A porta CWMP só responde e
+põe na fila; os workers gravam no ritmo que o banco aguenta. Nada se perde se o banco ficar fora do ar por um
+tempo: as mensagens esperam no Redis.
+
+**Pacotes do código:**
+
+| Pasta | Conteúdo |
+|---|---|
+| `cmd/quasaracs` | Comandos `serve`, `migrate`, `reset-password`, `healthcheck`, `version` |
+| `internal/cwmp` | Envelope SOAP (leitura tolerante a prefixos e versões cwmp-1-0 a 1-4), montagem dos RPCs, Digest servidor e cliente |
+| `internal/acs` | Porta CWMP: sessão, plano, coleta, gravações, ações, Connection Request |
+| `internal/queue` | Redis: stream `qacs:in`, grupo `workers`, sessões, contadores, travas curtas |
+| `internal/worker` | Gravação dos informes, coletas e gravações; manutenção |
+| `internal/drivers` | Drivers JSON, escolha e extração das métricas |
+| `internal/api` | Painel: autenticação, 2FA, CPEs, ações, drivers, usuários, auditoria, sistema |
+| `internal/web` | Interface (HTML/JS/CSS embutidos) |
+| `internal/license` | Licença da Central |
+| `internal/store` | Acesso comum ao banco (configurações, plano da CPE, tarefas, auditoria, drivers enviados) |
+| `internal/secret` | Cifra AES-256-GCM e senhas aleatórias |
+| `internal/db` | Conexão (espera o banco por até 2 min) e migrações com trava (os três containers sobem juntos) |
+| `internal/config` | Leitura das variáveis de ambiente |
+| `deploy/` | `docker-compose.yml`, `Caddyfile.tmpl` |
+| `scripts/` | `install.sh`, `uninstall.sh`, `quasaracs-cli.sh`, `build-installer.sh` |
+
+**Containers** (`deploy/docker-compose.yml`, projeto Docker `qacs-<pasta>`): `cwmp`, `api`, `worker` (mesma
+imagem), `postgres:16-alpine`, `redis:7-alpine` (AOF ligado, senha, sem descarte de chaves) e `caddy:2.8.4-alpine`
+só com domínio (perfil `https`). Logs limitados a 10 MB × 3 por container. Todos reiniciam sozinhos.
+
+---
+
+## 15. Banco de dados, fila e retenção
+
+### 15.1 Tabelas
+
+| Tabela | Guarda |
+|---|---|
+| `settings` | Configurações chave/valor (segredos cifrados em `value_enc`) |
+| `roles`, `users`, `sessions` | Perfis, usuários (2FA cifrado), sessões |
+| `audit_logs` | Auditoria (30 dias) |
+| `device_drivers` | Drivers enviados pelo provedor |
+| `subscribers` | Assinantes (chave = login PPPoE base) |
+| `cpes` | Estado atual de cada CPE (único por OUI + serial) |
+| `cpe_events` | Eventos (30 dias) |
+| `cpe_hosts` | Dispositivos conectados (some depois de 30 dias sem ser visto) |
+| `cpe_tasks` | Ações pedidas (30 dias) |
+| `cpe_metrics` | Histórico completo, **uma partição por dia** (30 dias) |
+
+### 15.2 Retenção e manutenção
+- A cada minuto: CPEs sem informe viram offline; tarefas vencidas viram *Venceu*.
+- A cada hora (um worker por vez, por trava no banco): cria as partições de hoje até daqui a 2 dias, **apaga as
+  partições com mais de 30 dias** (rápido, sem `DELETE` linha a linha), limpa eventos, auditoria, hosts e tarefas
+  com mais de 30 dias e sessões vencidas.
+
+### 15.3 Eventos da CPE
+
+| Evento | Quando |
+|---|---|
+| `first_seen` | Primeiro informe da CPE |
+| `bootstrap` | CPE resetada ou reconfigurada (`0 BOOTSTRAP`) |
+| `boot` | CPE ligou (`1 BOOT`) |
+| `reboot_done` | Voltou de um reinício pedido pelo ACS (`M Reboot`) |
+| `online` / `offline` | Voltou a informar / parou de informar |
+| `signal_critical` / `signal_normal` | Sinal passou do limite / voltou |
+| `pppoe_changed` | Login PPPoE diferente do anterior |
+| `acs_write` | Resultado das gravações (intervalo, credenciais, erro da CPE) |
+
+### 15.4 Fila (Redis)
+Stream `qacs:in` (teto aproximado de 500 mil mensagens), grupo `workers`. Mensagens `inform`, `collect` e
+`settings`, todas gravadas com "insere ou atualiza" (a ordem entre elas não estraga o dado). Mensagem não confirmada
+por um worker que morreu é retomada depois de 2 minutos. Se o banco cair, o worker para de confirmar e tenta de novo;
+se o erro for do dado, descarta e registra no log.
+
+---
+
+## 16. Instalação, atualização e desinstalação
+
+### 16.1 Entrega (GitHub → Central → servidor)
+O workflow `.github/workflows/pacote.yml` roda a cada push na `main` (e em tags `v*`):
+
+1. **testes**: `go vet` e `go test` com PostgreSQL 16 e Redis.
+2. **imagem**: publica `ghcr.io/<dono>/serveracs:<sha7>` e `:latest` (ou `:<versão>` na tag), com
+   `LICENSE_ENFORCE=true`.
+3. **instalador**: gera `quasaracs-<versão>-installer.tar.gz` e publica na Release `build-<sha7>` (pré-lançamento),
+   guardando as 10 últimas. A imagem é publicada antes da Release, então quando a Central acha o pacote a imagem já
+   existe.
+
+O servidor **não recebe código-fonte**: recebe o instalador (scripts + compose) e baixa a imagem compilada.
+
+O `nq-project.json` diz à Central: pacote da Release (`*installer.tar.gz`), versões por commit, `install.sh` com o
+argumento `install` ou `update`, `uninstall.sh`, pasta `/opt/quasaracs`, porta `8090`, imagem
+`ghcr.io/kallebe-assis/serveracs`. O token do projeto na Central precisa de `read:packages` (ou um token só do
+registro no campo *Imagem Docker privada*).
+
+### 16.2 `install.sh check`
+Verifica sem alterar nada e imprime uma linha `::check::` por item. Qualquer falha → sai com **2**.
+
+| Item | ok | aviso | falha |
+|---|---|---|---|
+| Sistema | Debian ≥ 11, Ubuntu ≥ 20.04 | derivado do Debian | outro |
+| Arquitetura | x86_64 | — | outra |
+| Virtualização | VM ou física | LXC (precisa Nesting), container/WSL | OpenVZ |
+| Memória (pela faixa) | recomendado | entre mínimo e recomendado | abaixo do mínimo |
+| Disco livre | ≥ 20 GB | 10 a 20 GB | < 10 GB |
+| Init | systemd | outro (backup vai para o cron) | — |
+| Portas CWMP e painel | livres ou já desta instalação | — | ocupadas por outro programa |
+| Central NQ (`/healthz`) | responde | — | não responde |
+| Registro de imagens | responde | — | sem rede/DNS |
+| Docker | ≥ 20 ou será instalado | versão antiga | ausente e get.docker.com inacessível |
+| Instalação existente | banco, senhas e chaves serão mantidos | — | — |
+
+### 16.3 `install.sh install` (também reinstala)
+Verificação → Docker (instala pelo get.docker.com se faltar) → trava contra projeto Docker de mesmo nome de outra
+pasta → `.env` → cópia do compose e do comando `quasaracs` → `docker login` com o token, `pull`, `logout` → backup do
+banco se for reinstalação → `up -d` → espera o painel responder (até 3 min; se falhar, mostra as 30 últimas linhas
+com senhas mascaradas) → timer de backup diário.
+
+**O `.env`** (permissão 600): gerados **uma única vez** `POSTGRES_PASSWORD`, `REDIS_PASSWORD`,
+`QACS_SESSION_SECRET` e `QACS_DATA_KEY` (**nunca troque a `QACS_DATA_KEY`**: ela cifra as senhas gravadas nas
+CPEs). Reescritos a cada vez: imagem, versão, portas, faixa, workers, memória do PostgreSQL, licença e domínio.
+
+### 16.4 `install.sh update`
+Backup do banco (`pg_dump`, conferido, mantém 10; **sem backup não atualiza**) → guarda a imagem e o compose em uso →
+baixa só `cwmp`, `api` e `worker` → troca os containers → espera responder. **Se não subir:** volta a imagem e o
+compose anteriores; se ainda assim não responder (banco já migrado), restaura o backup e sobe de novo. Termina com
+código 1 e "a atualização falhou e o sistema voltou para X".
+
+### 16.5 Outras ações e arquivos
+- `status` (versão, containers, saúde) e `restart`.
+- Trava contra duas execuções ao mesmo tempo (`/run/lock/qacs-<pasta>.lock`, espera até 10 min).
+- Log de cada execução em `/var/log/quasaracs/<ação>-<data>.log` (guarda 30).
+- Recusa pastas perigosas (`/`, `/opt`, `/usr`, `/var/lib/docker`…).
+- **HTTPS do painel:** com `QACS_DOMAIN` e `QACS_ACME_EMAIL`, o instalador gera o `Caddyfile` e liga o Caddy (portas
+  80 e 443, Let's Encrypt). A porta CWMP não passa pelo Caddy.
+
+| No servidor | Conteúdo |
+|---|---|
+| `/opt/quasaracs/docker-compose.yml` | Compose (substituído a cada atualização) |
+| `/opt/quasaracs/.env` | Senhas, chaves, licença, imagem, versão (600) |
+| `/opt/quasaracs/backups/` | Backups do banco (`.dump`) |
+| `/opt/quasaracs/Caddyfile` | Só com domínio |
+| `/usr/local/bin/quasaracs` | Comando de manutenção |
+| `quasaracs-backup.timer` | Backup diário às 02:40 (+ até 30 min aleatórios), guarda 7 diários |
+
+### 16.6 Comando de manutenção
+
+```
+quasaracs status                 versão, faixa, containers e saúde
+quasaracs logs [serviço]         segue o log (padrão: api; também cwmp, worker, postgres, redis)
+quasaracs restart
+quasaracs backup                 backup manual do banco
+quasaracs backups                lista os backups
+quasaracs reset-password EMAIL   nova senha para um usuário
+quasaracs version
+```
+
+### 16.7 Desinstalar
+`uninstall.sh` **mantém os dados por padrão**: para e remove os containers e deixa os volumes (banco, Redis) e a
+pasta com `.env` e backups. `uninstall.sh --apagar-tudo` remove também volumes, pasta, comando e timer.
+
+---
+
+## 17. Configuração (variáveis de ambiente)
+
+| Variável | Padrão | Para que serve |
+|---|---|---|
+| `QACS_ROLE` | `all` | `cwmp`, `api`, `worker` ou `all` |
+| `QACS_DATABASE_URL` | — (obrigatória) | PostgreSQL |
+| `QACS_REDIS_URL` | `redis://localhost:6379/0` | Redis |
+| `QACS_DATA_DIR` | `/var/lib/quasaracs` | `install-id` e `license-state.json` |
+| `QACS_PANEL_ADDR` | `:8090` | Endereço do painel |
+| `QACS_CWMP_ADDR` | `:7547` | Endereço da porta CWMP |
+| `QACS_CWMP_TLS_ADDR`, `_CERT`, `_KEY` | vazios | HTTPS na porta CWMP (os três juntos) |
+| `QACS_CPE_NETWORKS` | `100.64.0.0/10,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Redes de onde as CPEs podem falar e para onde o Connection Request pode ir |
+| `QACS_TRUSTED_PROXIES` | vazio | Proxies cujo `X-Forwarded-For` é aceito |
+| `QACS_SESSION_SECRET` | — (≥ 32, papel api) | Segredo do painel |
+| `QACS_DATA_KEY` | — (≥ 32) | Cifra dos segredos no banco e dos nonces Digest |
+| `QACS_WORKERS` | `4` | Consumidores da fila no worker |
+| `QACS_TIER` | `2000` | Faixa de CPEs (intervalo padrão, recursos) |
+| `QACS_LICENSE_KEY`, `QACS_CENTRAL_URL`, `QACS_CENTRAL_PUBKEY` | vazios | Licença da Central |
+
+No `.env` do servidor também: `QACS_PANEL_PORT`, `QACS_CWMP_PORT`, `QACS_PANEL_BIND`, `QACS_CWMP_BIND`,
+`PG_SHARED_BUFFERS`, `QACS_DOMAIN`, `QACS_ACME_EMAIL`, `COMPOSE_PROFILES`.
+
+---
+
+## 18. Escala: faixas de 500 a 50.000 CPEs
+
+| Faixa | Intervalo padrão | Workers | `shared_buffers` | Memória mínima / recomendada |
+|---|---|---|---|---|
+| 500 | 300 s | 4 | 256 MB | 2 GB / 2 GB |
+| 2.000 | 300 s | 4 | 256 MB | 2 GB / 4 GB |
+| 10.000 | 600 s | 8 | 1 GB | 4 GB / 8 GB |
+| 50.000 | 900 s | 16 | 3 GB | 8 GB / 16 GB |
+
+O instalador escolhe a faixa pela memória da VM (≥ 15 GB → 50.000; ≥ 7,5 GB → 10.000; senão 2.000), ou usa
+`QACS_TIER` do `.env`. Com 50.000 CPEs a 900 s chegam ~55 informes por segundo, e cada um vira uma linha de métrica
+por coleta: planeje o disco para 30 dias de histórico. Para crescer além disso, rodam mais containers `cwmp` e
+`worker` (a sessão está no Redis e o nonce é assinado, então qualquer nó atende qualquer CPE).
+
+---
+
+## 19. Desenvolvimento e testes
+
+Precisa de Go 1.24, PostgreSQL 16 e Redis 7.
+
+```bash
+export QACS_DATABASE_URL='postgres://postgres@localhost:5432/qacs?sslmode=disable'
+export QACS_REDIS_URL='redis://localhost:6379/0'
+export QACS_SESSION_SECRET="$(head -c 48 /dev/urandom | base64)" QACS_DATA_KEY="$(head -c 48 /dev/urandom | base64)"
+export QACS_DATA_DIR=/tmp/qacs QACS_ROLE=all
+go run ./cmd/quasaracs            # painel :8090 e CWMP :7547; licença desligada (sem Enforce e sem chave)
+```
+
+**Testes:**
+
+```bash
+go test ./...                      # unidade (SOAP, Digest, drivers)
+QACS_TEST_DB='postgres://postgres@localhost:5432/qacs_test?sslmode=disable' \
+QACS_TEST_REDIS='redis://localhost:6379/5' go test -p 1 ./...
+```
+
+Os testes de ponta a ponta (`internal/acs/integration_test.go`) **apagam o esquema do banco de teste** e simulam:
+
+- uma CPE TR-098 do desafio Digest até o fim da sessão: coleta, gravação do intervalo e das credenciais, gravação no
+  banco pelo worker, assinante criado pelo PPPoE, métrica, host e eventos;
+- reinício pedido no painel e entregue no informe seguinte;
+- CPE que recusa a gravação em lote (o ACS separa e marca só a recusada);
+- manutenção (partições) e CPE ficando offline;
+- Connection Request com Digest (certo, senha errada, endereço fora das redes de CPE);
+- painel: assistente, credenciais do ACS, lista, tarefa (e repetida), técnico sem permissão de reiniciar, Modo
+  Campo, proteção do cabeçalho `X-QACS`, interface servida e métricas do check-in.
+
+**Imagem local:** `docker build -t quasaracs:dev --build-arg VERSION=dev .`
+**Pacote do instalador:** `bash scripts/build-installer.sh` → `release/quasaracs-<versão>-installer.tar.gz`.
+**Publicar:** `push_github.bat` (commit e push para `Kallebe-Assis/ServerACS`).
+
+---
+
+## 20. Mapa de rotas (interface e API)
+
+**Interface:** `/` Painel · `/cpes` · `/cpes/<id>?tab=geral|historico|hosts|acoes|eventos` · `/adocao` ·
+`/drivers` · `/usuarios` · `/auditoria` · `/sistema` · `/conta` · `/campo`.
+
+**Porta CWMP:** `POST /` (qualquer caminho) para as CPEs · `GET /health` só do próprio servidor.
+
+**API** (`/api/v1`, JSON; pedidos que alteram precisam de `X-QACS: 1`):
+
+| Método e caminho | Permissão | Faz |
+|---|---|---|
+| `GET /health` | livre | Saúde (banco e Redis) |
+| `GET /setup/status` | livre | Precisa do assistente? |
+| `GET /license/status` | livre | Situação da licença |
+| `POST /setup` | licença | Primeiro administrador + credenciais ACS |
+| `POST /auth/login`, `/auth/logout` | licença | Entrar e sair |
+| `GET /auth/me` · `POST /auth/password` | logado | Usuário atual · trocar senha |
+| `POST /auth/2fa/setup`, `/enable`, `/disable` | logado | 2FA |
+| `POST /license/refresh` | `settings.manage` | Check-in agora |
+| `GET /dashboard` | `cpes.view` | Números do Painel |
+| `GET /cpes?q=&status=&page=` | `cpes.view` | Lista |
+| `GET /cpes/{id}` · `/metrics?hours=` · `/events` · `/hosts` · `/tasks` | `cpes.view` | Detalhes e abas |
+| `GET /cpes/{id}/params` | `cpes.tree` | Valores padronizados da última coleta |
+| `POST /cpes/{id}/tasks` `{type, host}` | pela ação | `sync`, `ping`, `traceroute`, `reboot` |
+| `PUT /cpes/{id}/link` `{login,name,code}` ou `{auto:true}` | `cpes.link` | Vínculo manual |
+| `DELETE /cpes/{id}` | `cpes.delete` | Apaga a CPE e o histórico |
+| `GET /field/search?q=` | `field.use` | Modo Campo |
+| `GET /drivers` | `cpes.view` | Lista de drivers |
+| `GET /drivers/{slug}/export` · `POST /drivers` · `DELETE /drivers/{slug}` | `drivers.manage` | Exportar, importar, apagar |
+| `GET` / `PUT /settings/acs` | `settings.manage` | Adoção e configurações |
+| `GET /users` · `POST /users` · `PUT /users/{id}` | `users.manage` | Usuários |
+| `GET /roles` · `PUT /roles/{id}` | `users.manage` | Perfis e permissões |
+| `GET /audit?page=` | `audit.view` | Auditoria |
+| `GET /system` | logado | Versão, banco, métricas, redes |
+
+Respostas de erro: `{"error": "<código>", "message": "<texto para mostrar>"}`. Códigos comuns:
+`unauthenticated` (401), `forbidden`, `csrf`, `license_blocked` (403), `not_found`, `already_queued` (409),
+`rate_limited` (429), `totp_required`, `totp_invalid`.
+
+---
+
+## 21. Resolução de problemas
+
+| Sintoma | Causa provável | O que fazer |
+|---|---|---|
+| A CPE não aparece em CPEs | Não alcança a VM na 7547, URL errada ou senha errada | Do lado da CPE, testar a URL; ver `quasaracs logs cwmp` (recusas por rede aparecem lá) |
+| Log "recusado … fora das redes de CPE" | IP da CPE fora de `QACS_CPE_NETWORKS` | Incluir a rede no `.env` e `quasaracs restart` |
+| CPE informa e fica em 401 | Usuário/senha do ACS diferentes na CPE | Conferir em Adoção; CPE antiga sem Digest: ligar *Aceitar Basic* |
+| Sinal RX vazio | Driver genérico não achou o parâmetro de sinal daquela marca | Ver `GET /cpes/{id}/params`; escrever ou importar o driver da família |
+| Sinal com valor estranho (ex. −50 dBm) | Unidade adivinhada errada pelo `auto_dbm` | Driver da família com a conversão exata (`dbm_div10`, `uw01_to_dbm`…) |
+| Ações sempre "no próximo informe" | Sem credenciais de Connection Request, CPE recusou gravar, ou a VM não tem rota para a CPE | Ver *Connection Request* na aba Geral; conferir a rota para `100.64.0.0/10` |
+| Tarefa "Venceu" | A CPE não se conectou em 30 minutos | Ver se está online; o intervalo de informe pode estar alto |
+| CPE fica "offline" mas funciona | Intervalo da CPE maior que o esperado e ela recusou a gravação | Ver *Intervalo de informe* na aba Geral (marcado "a CPE recusou") |
+| Painel mostra **Acesso suspenso** | Licença bloqueada na Central ou sem contato há mais de 72 h | Sistema → Licença; testar acesso à Central; as CPEs seguem funcionando |
+| Fila crescendo no Painel | Worker parado ou banco lento | `quasaracs logs worker`; disco livre; aumentar `QACS_WORKERS` |
+| Esqueci a senha | — | `quasaracs reset-password email@dominio` |
+| Atualização falhou | Nova versão não respondeu | O instalador já voltou sozinho; ver o log em `/var/log/quasaracs/` e o backup em `/opt/quasaracs/backups/` |
+
+---
+
+## 22. Situação da versão e próximos passos
+
+**v0.1.0 (17/12/2026)** — início da fase 1. Testado na nuvem com testes de unidade, CPE simulada de ponta a ponta
+(PostgreSQL 16 + Redis) e o binário com licença obrigatória. **Ainda não rodou numa VM de verdade nem com uma CPE
+real.**
+
+Próximos passos (roteiro §21):
+1. Primeira instalação pela Central numa VM de teste e primeira CPE real.
+2. Drivers das famílias mais comuns, homologados na bancada; "Sugerir driver" a partir de uma CPE desconhecida.
+3. Alertas (sinal crítico, queda em massa) e guarda de disco.
+4. Telas que faltam: Sem vínculo, Alertas, Configurações completas, ação em massa.
+5. Backup de configuração na Central e do banco em B2/S3/R2.
+6. Integração com o NetQuasar.
+7. Testes de carga por faixa.
+
+Na Central ainda faltam: backup de configuração para projetos, o campo "CPEs previstas" (faixa) e o aviso de faixa
+no plano (roteiro §22).

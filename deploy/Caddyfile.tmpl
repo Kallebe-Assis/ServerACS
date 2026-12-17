@@ -1,0 +1,9 @@
+# Gerado pelo instalador (domínio do painel com HTTPS Let's Encrypt). A porta CWMP não passa pelo Caddy.
+{
+	email __ACME_EMAIL__
+}
+
+__DOMAIN__ {
+	encode gzip
+	reverse_proxy api:8090
+}

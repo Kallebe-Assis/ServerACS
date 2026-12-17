@@ -1,0 +1,6 @@
+release/
+*.out
+*.test
+/quasaracs
+.env
+*.dump

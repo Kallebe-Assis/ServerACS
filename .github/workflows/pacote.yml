@@ -1,0 +1,114 @@
+# QuasarACS — imagem Docker + pacote do instalador (padrão "VM com Docker" da Central NQ).
+#
+#   push na main     → ghcr.io/<dono>/serveracs:latest e :<sha7>  +  Release build-<sha7> (pré-lançamento) com
+#                      quasaracs-<versão>-installer.tar.gz
+#   tag v*           → ghcr.io/<dono>/serveracs:<versão sem v>     +  Release da tag
+#   manual           → Actions → "Pacote" → Run workflow
+#
+# A Central (tela Projetos, nq-project.json) transforma cada commit numa versão; ao instalar/atualizar baixa o
+# instalador da Release build-<sha7>, envia pelo SSH e passa NQ_IMAGE=ghcr.io/<dono>/serveracs:<sha7> com o token de
+# leitura do registro. A imagem é publicada ANTES da Release: quando a Central acha o pacote, a imagem já existe.
+#
+# Variables do repositório (Settings → Secrets and variables → Actions → Variables), opcionais:
+#   LICENSE_ENFORCE  (padrão true)  — imagem oficial sem chave de licença = painel bloqueado
+name: Pacote
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: pacote-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: qacs_test }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - run: go vet ./...
+      - run: go test -p 1 ./...
+        env:
+          QACS_TEST_DB: postgres://postgres:postgres@localhost:5432/qacs_test?sslmode=disable
+          QACS_TEST_REDIS: redis://localhost:6379/5
+
+  imagem:
+    needs: testes
+    runs-on: ubuntu-latest
+    outputs:
+      short: ${{ steps.v.outputs.short }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"; else echo "version=$(cat VERSION)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"; fi
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ steps.v.outputs.image }}:${{ steps.v.outputs.short }}
+            ${{ startsWith(github.ref, 'refs/tags/v') && format('{0}:{1}', steps.v.outputs.image, steps.v.outputs.version) || format('{0}:latest', steps.v.outputs.image) }}
+          build-args: |
+            VERSION=${{ steps.v.outputs.version }}
+            GIT_COMMIT=${{ github.sha }}
+            BUILD_TIME=${{ github.event.head_commit.timestamp }}
+            LICENSE_ENFORCE=${{ vars.LICENSE_ENFORCE || 'true' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  instalador:
+    needs: imagem
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Gerar o pacote do instalador
+        run: bash scripts/build-installer.sh
+      - name: Publicar na Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          PKG="$(ls release/*.tar.gz | head -1)"
+          SHORT="${GITHUB_SHA::7}"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="$GITHUB_REF_NAME"; TITLE="QuasarACS $TAG"; EXTRA="--latest"
+          else
+            TAG="build-$SHORT"; TITLE="Build $SHORT"; EXTRA="--prerelease"
+          fi
+          git log -1 --pretty=%B > notas.txt
+          gh release delete "$TAG" --yes --cleanup-tag >/dev/null 2>&1 || true
+          gh release create "$TAG" "$PKG" --target "$GITHUB_SHA" --title "$TITLE" --notes-file notas.txt $EXTRA
+      - name: Apagar builds antigas (fica com as 10 últimas)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 200 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("build-"))] | sort_by(.createdAt) | reverse | .[10:] | .[].tagName' |
+          while read -r t; do gh release delete "$t" --yes --cleanup-tag || true; done

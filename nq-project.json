@@ -1,0 +1,16 @@
+{
+  "name": "QuasarACS",
+  "description": "Servidor ACS TR-069 (métricas das CPEs)",
+  "package": "release",
+  "asset": "*installer.tar.gz",
+  "version_source": "commits",
+  "install": "install.sh",
+  "update": "install.sh",
+  "uninstall": "uninstall.sh",
+  "install_args": "install",
+  "update_args": "update",
+  "uninstall_args": "",
+  "install_dir": "/opt/quasaracs",
+  "port": 8090,
+  "image": "ghcr.io/kallebe-assis/serveracs"
+}
