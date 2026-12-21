@@ -14,11 +14,14 @@ import (
 	"hash/fnv"
 	"io"
 	"log"
+	mrand "math/rand/v2"
 	"net/http"
 	"net/netip"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Kallebe-Assis/ServerACS/internal/config"
@@ -51,12 +54,22 @@ type Server struct {
 	authAt      time.Time
 	logMu       sync.Mutex
 	lastRefused map[string]time.Time
+
+	// slots limita os pedidos simultâneos (QACS_CWMP_MAX_SESSIONS); acima disso a CPE recebe 503 + Retry-After
+	// e tenta de novo mais tarde (queda de energia num bairro = milhares de "1 BOOT" juntos).
+	slots       chan struct{}
+	Busy503     atomic.Int64
+	lastBusyLog atomic.Int64
 }
 
 // New cria a porta CWMP.
 func New(cfg *config.Config, q *queue.Q, st *store.Store, reg *drivers.Registry) *Server {
 	h := sha256.Sum256([]byte("qacs-nonce\x00" + cfg.DataKey))
-	return &Server{Cfg: cfg, Q: q, St: st, Drivers: reg, nonceSecret: h[:], lastRefused: map[string]time.Time{}}
+	n := cfg.MaxSessions
+	if n <= 0 {
+		n = config.DefaultMaxSessions(cfg.Tier)
+	}
+	return &Server{Cfg: cfg, Q: q, St: st, Drivers: reg, nonceSecret: h[:], lastRefused: map[string]time.Time{}, slots: make(chan struct{}, n)}
 }
 
 func (s *Server) getAuth(ctx context.Context) *cwmp.Auth {
@@ -99,7 +112,7 @@ func (s *Server) allowed(a netip.Addr) bool {
 	if a.IsLoopback() {
 		return true
 	}
-	for _, p := range s.Cfg.CPENetworks {
+	for _, p := range s.Cfg.Networks() {
 		if p.Contains(a) {
 			return true
 		}
@@ -142,6 +155,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	if !s.acquire(r) {
+		s.busy(w, ip)
+		return
+	}
+	defer func() { <-s.slots }()
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
@@ -596,4 +614,37 @@ func absInt(n int) int {
 		return -n
 	}
 	return n
+}
+
+// acquire pega uma vaga. Pedido de sessão já aberta (com cookie) espera até 5 s; sessão nova não espera.
+func (s *Server) acquire(r *http.Request) bool {
+	select {
+	case s.slots <- struct{}{}:
+		return true
+	default:
+	}
+	if _, err := r.Cookie(cookieName); err != nil {
+		return false
+	}
+	t := time.NewTimer(5 * time.Second)
+	defer t.Stop()
+	select {
+	case s.slots <- struct{}{}:
+		return true
+	case <-t.C:
+		return false
+	case <-r.Context().Done():
+		return false
+	}
+}
+
+// busy responde 503 com Retry-After aleatório (30–300 s), para as CPEs não voltarem todas juntas.
+func (s *Server) busy(w http.ResponseWriter, ip string) {
+	n := s.Busy503.Add(1)
+	now := time.Now().Unix()
+	if last := s.lastBusyLog.Load(); now-last >= 60 && s.lastBusyLog.CompareAndSwap(last, now) {
+		log.Printf("cwmp: limite de %d pedidos simultâneos atingido; respondendo 503 (total desde o início: %d, último %s)", cap(s.slots), n, ip)
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(30+mrand.IntN(271)))
+	http.Error(w, "ocupado, tente mais tarde", http.StatusServiceUnavailable)
 }

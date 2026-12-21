@@ -12,7 +12,7 @@ hora: sincronizar, ping, traceroute e reiniciar.
 O produto se chama **QuasarACS**; o repositório é `Kallebe-Assis/ServerACS` e a imagem `ghcr.io/kallebe-assis/serveracs`.
 
 Este README descreve **o sistema inteiro, item por item**: cada tela, o que ela faz, como funciona por trás, como
-instalar e como resolver problemas. Ele foi escrito a partir do código da versão **0.1.0** (dezembro de 2026).
+instalar e como resolver problemas. Ele foi escrito a partir do código da versão **0.2.0** (dezembro de 2026).
 O projeto completo, com todas as decisões (D1 a D33) e as fases seguintes, está em
 [`roteiro_server_ACS.md`](roteiro_server_ACS.md).
 
@@ -47,16 +47,17 @@ O projeto completo, com todas as decisões (D1 a D33) e as fases seguintes, est�
 
 ## 1. O que o QuasarACS faz (e o que ainda não faz)
 
-| Faz na versão 0.1.0 | Fica para depois |
+| Faz na versão 0.2.0 | Fica para depois |
 |---|---|
 | Recebe os informes TR-069 de qualquer CPE TR-098 ou TR-181 | Configurar Wi-Fi, PPPoE ou VLAN pelo painel (fase 2) |
 | Lê sinal RX/TX, temperatura, PPPoE, IP WAN, Wi-Fi, dispositivos, CPU, memória, tempo ligado | Provisionamento automático (ZTP) e presets (fase 2) |
 | Guarda **todas** as leituras por 30 dias (sem resumir) e apaga depois | Atualização de firmware (OTA) (fase 2) |
-| Marca CPE **online**, **offline** e **sinal crítico** | Tela de alertas e aviso para o NetQuasar |
+| Marca CPE **online**, **offline** e **sinal crítico**; **alertas** (sinal, degradação, reinícios, queda em massa, temperatura), guarda de disco e aviso dos alertas ao **NetQuasar** por webhook | Status de OLT/PON consultado pelo próprio ACS (o NetQuasar cruza do lado dele) |
 | Vincula a CPE ao assinante pelo **login PPPoE** lido dela | Busca do assinante no ERP (HubSoft, IXC) |
-| Sincronizar agora, Ping, Traceroute e Reiniciar | Ação em massa |
+| Sincronizar agora, Ping, Traceroute e Reiniciar; sincronizar uma lista de até 500 CPEs | Ping/Reiniciar em massa |
 | Grava só duas coisas na CPE: o **intervalo de informe** e as **credenciais de Connection Request** | Qualquer outra escrita na CPE |
-| Painel com login, 2FA, perfis, auditoria, Adoção e Modo Campo | Backup de configuração na Central |
+| Painel com login, 2FA, perfis, auditoria, Adoção, Modo Campo e **Configurações** (redes, IPs do painel, retenção, backup, NetQuasar) | Restaurar o banco pelo painel (é pela linha de comando) |
+| **Backup**: configuração cifrada na Central NQ (diário e quando ela pede) e banco no S3 (B2, R2, AWS, MinIO) com 30 dias | |
 | Licença pela Central NQ, com as métricas do ACS no check-in | Drivers de cada marca (feitos na bancada, com CPE real) |
 
 Escolha consciente do roteiro: **na v1 o ACS é para coletar métricas, não para gerenciar as CPEs.** Por isso ele
@@ -148,6 +149,38 @@ assinante, sinal RX, IP do último informe, último informe.
 - **Busca** (com pausa de 0,3 s): serial, login PPPoE, MAC WAN, IP do informe, IP WAN, modelo ou nome do assinante.
 - **Filtro**: Todas, Online, Sinal crítico, Offline, Sem vínculo, Driver genérico.
 - Clicar na linha abre os detalhes.
+- **Sincronizar a lista** (com `cpes.sync`): pede "Sincronizar agora" para todas as CPEs da busca e do filtro atuais,
+  até 500 por vez. CPE que já tem uma sincronização esperando não ganha outra. As que têm credenciais de Connection
+  Request são chamadas em segundo plano (5 ao mesmo tempo, cerca de 10 por segundo); as outras sincronizam no
+  próximo informe.
+
+### 5.4.1 Alertas (`/alertas`)
+Abas **Abertos** e **Fechados (30 dias)**, filtro por tipo. Cada linha: tipo (vermelho = crítico, amarelo =
+atenção), título com o valor, CPE (link), assinante, quando abriu, última verificação e **Reconhecer** (com
+`alerts.manage`; só registra quem viu, não fecha). O número de alertas abertos aparece no menu e os 8 mais
+importantes no Painel.
+
+Um alerta **abre** quando a condição aparece e **fecha sozinho** quando ela some. A verificação roda a cada minuto
+no worker (um por vez); a degradação de sinal, a cada 15 minutos.
+
+| Tipo | Regra padrão (editável na mesma tela) | Fecha quando |
+|---|---|---|
+| Sinal crítico | RX abaixo do *sinal crítico* da Adoção (−27 dBm) ou acima de −8 dBm (saturação) | O sinal volta à faixa com a CPE online |
+| Degradação de sinal | Média de RX da última hora ≥ 3 dB abaixo da média da mesma hora 24 h antes | A queda fica abaixo de 2 dB |
+| CPE reiniciando | 3 ou mais boots em 60 min | Nenhum boot na janela |
+| Queda em massa | 30 ou mais CPEs ficaram offline nos últimos 10 min → **um** alerta com a contagem | Menos da metade do limite continua offline |
+| Temperatura alta | Acima de 70 °C | Abaixo de 68 °C com a CPE online |
+| Guarda de disco | Disco acima de 85 % (não é editável) | Abaixo de 80 % |
+
+Sinal e temperatura não fecham com a CPE offline (não há leitura nova). Desligar uma regra fecha os alertas dela.
+
+**Guarda de disco:** acima de 85 % de uso, o worker para de gravar o histórico de métricas (o estado atual de cada
+CPE continua atualizado), abre o alerta e o painel mostra um aviso vermelho no topo de todas as telas. Abaixo de
+80 % volta sozinho.
+
+### 5.4.2 Sem vínculo (`/sem-vinculo`)
+CPEs sem login PPPoE e sem vínculo manual (bridge, IPoE, IP fixo), com serial, modelo, IP, situação, primeira vez
+vista e último informe. Com `cpes.link`, cada linha tem o campo **Vincular a** (login ou código do assinante).
 
 ### 5.5 Detalhes da CPE (`/cpes/<id>`)
 Título com fabricante, modelo, serial e situação. Botões de ação conforme o perfil: **Sincronizar agora**,
@@ -188,6 +221,54 @@ Ninguém desativa a si mesmo nem troca o próprio perfil.
 
 ### 5.9 Auditoria (`/auditoria`) — `audit.view`
 Últimos 100 registros: quando, quem, IP, ação, situação e detalhe. Guardada por 30 dias. Ver [§12.4](#124-auditoria).
+
+### 5.9.1 Configurações (`/configuracoes`) — `settings.manage`
+
+Quatro abas:
+
+**Rede**
+- **Redes das CPEs**: lista em CIDR (IP sozinho vira /32). Só esses endereços falam com a porta CWMP, e o ACS só faz
+  Connection Request para dentro delas. Vazio = `QACS_CPE_NETWORKS` do `.env`. Vale em até 30 s em todos os
+  processos, sem reiniciar. `0.0.0.0/0` é recusado.
+- **IPs que podem abrir o painel**: vazio = qualquer um (senha e 2FA continuam valendo). Uma lista que deixaria de
+  fora o seu próprio endereço é recusada (para não trancar o painel). O próprio servidor (`127.0.0.1`), o `/health`
+  e as rotas do NetQuasar passam sempre. Atrás do Caddy, o endereço vem do `X-Forwarded-For` (`QACS_TRUSTED_PROXIES`).
+- **HTTPS**: só leitura (domínio e certificado vêm da instalação pela Central), mais o limite de pedidos
+  simultâneos da porta CWMP.
+
+**Retenção**: dias (7 a 90; padrão 30) para histórico de métricas, eventos/tarefas/alertas fechados, dispositivos da
+LAN e auditoria. Mostra a estimativa de disco por dia de histórico. A limpeza roda a cada hora.
+
+**Backup**
+- *Backup de configuração* (configurações, senha do ACS e segredos, regras de alerta, drivers enviados, assinantes
+  cadastrados à mão ou pelo NetQuasar, perfis e usuários; nunca o histórico das CPEs). Com licença da Central, vai
+  cifrado para ela todo dia e sempre que ela pede (contrato §12.4.1: `POST /agent/v1/config-backup`, AES-256-GCM
+  com chave derivada da licença, `_schema.kind = "quasaracs_configuration"`); o estado do último envio vai em
+  `config_backup` no check-in. **Enviar agora**, **Baixar arquivo** e **Importar** (nada é apagado; segredos e
+  usuários só se marcados; a lista de IPs do painel não é restaurada, para não trancar ninguém).
+- *Banco de dados no S3*: endereço, região, bucket, pasta, chave e segredo, dias para guardar (padrão 30) e
+  *Sem o histórico de métricas* (backup bem menor). **Testar** grava, lista e apaga um arquivo pequeno; **Ver
+  backups no S3** lista o bucket. O envio acontece junto do backup diário do servidor (`quasaracs backup diario`):
+  `pg_dump` no host → `docker compose exec -T api quasaracs backup-upload NOME < arquivo` → apaga do bucket os mais
+  velhos que o prazo (os 3 mais novos ficam sempre). Falha no envio não apaga o backup local.
+
+**NetQuasar** — integração nos dois sentidos, com um segredo compartilhado (gerado pelo ACS e mostrado uma vez):
+- *ACS → NetQuasar*: cada alerta aberto (`acs.alert.opened`) e fechado (`acs.alert.closed`) vai por `POST` JSON para
+  o endereço configurado, no mesmo formato do webhook de equipamentos do NetQuasar: cabeçalhos
+  `X-NetQuasar-Event`, `X-NetQuasar-Delivery`, `X-NetQuasar-Timestamp` e
+  `X-NetQuasar-Signature: sha256=<hex HMAC-SHA256(segredo, timestamp + "." + corpo)>`. O corpo leva `alert`
+  (tipo, gravidade, título, detalhe, abertura/fechamento), `cpe` (serial, PPPoE, assinante, sinal, IP, link para a
+  tela da CPE) e, na queda em massa, `cpes` com as CPEs afetadas (até 500) para o NetQuasar cruzar com OLT/PON.
+  Dá para escolher os tipos enviados. Falhou: tenta de novo com espera crescente (1 → 64 min); alerta aberto há mais
+  de 24 h sem entrega é deixado de lado. **Enviar teste** manda um `acs.ping`.
+- *NetQuasar → ACS* (sem sessão; assinatura `X-NetQuasar-Timestamp` + `X-NetQuasar-Signature: sha256=<hex
+  HMAC-SHA256(segredo, timestamp + "." + MÉTODO + " " + caminho?consulta + "." + corpo)>`, relógio com até 5 min de
+  diferença, 600 pedidos/min por IP):
+  - `GET /api/v1/integrations/netquasar/cpe?pppoe=|serial=|mac=` → até 20 CPEs com estado atual;
+  - `PUT /api/v1/integrations/netquasar/subscribers` `{"items":[{"pppoe","name","code"}]}` (até 5.000) → cria ou
+    atualiza o nome do assinante pelo login PPPoE e liga as CPEs sem vínculo (vínculo manual não é trocado).
+- *Link para abrir a CPE*: `https://<painel>/abrir?pppoe=…` (ou `serial=`, `mac=`) abre a CPE direto (ou a lista,
+  se houver mais de uma).
 
 ### 5.10 Sistema (`/sistema`)
 Versão e commit, última migração do banco, porta CWMP (e se tem HTTPS), faixa de CPEs, informes por minuto, fila e
@@ -396,7 +477,7 @@ homologados **com CPEs reais na bancada**: os caminhos de fabricante não foram 
 | `cpes.tree` | Valores padronizados da última coleta (API) | ✔ | ✔ | | | |
 | `cpes.delete` | Apagar CPE e seu histórico | ✔ | ✔ | | | |
 | `drivers.manage` | Importar, exportar e apagar drivers | ✔ | ✔ | | | |
-| `alerts.manage` | (reservada: alertas) | ✔ | ✔ | | | |
+| `alerts.manage` | Reconhecer alertas e editar as regras | ✔ | ✔ | | | |
 | `field.use` | Modo Campo | ✔ | ✔ | ✔ | ✔ | |
 | `users.manage` | Usuários e perfis | ✔ | | | | |
 | `settings.manage` | Adoção, configurações, verificar licença | ✔ | | | | |
@@ -431,7 +512,7 @@ configurações do ACS (sem a senha) e cada gravação feita nas CPEs. Guarda 30
 - Na inicialização e a cada 5 minutos (1 minuto enquanto falhar), o papel **api** faz o check-in assinado
   (`POST {Central}/agent/v1/check`, HMAC com a chave de licença, que nunca trafega) com `"project":"QuasarACS"`,
   versão, hardware e as **métricas do ACS**: `cpes_total`, `cpes_online`, `cpes_critical`, `cpes_offline`,
-  `informs_per_min`, `queue_backlog`, `disk_free_pct` e `tier`. A Central mostra essas métricas no card «Contato
+  `cpes_unlinked`, `alerts_open`, `disk_guard`, `informs_per_min`, `queue_backlog`, `disk_free_pct` e `tier`. A Central mostra essas métricas no card «Contato
   dos projetos» do servidor.
 - A resposta é assinada em Ed25519 pela Central; só vale para esta chave, este projeto e o nonce do pedido.
 - Sem contato, vale a última resposta válida (`license-state.json`) por até **72 horas**.
@@ -502,12 +583,14 @@ só com domínio (perfil `https`). Logs limitados a 10 MB × 3 por container. To
 | `cpe_hosts` | Dispositivos conectados (some depois de 30 dias sem ser visto) |
 | `cpe_tasks` | Ações pedidas (30 dias) |
 | `cpe_metrics` | Histórico completo, **uma partição por dia** (30 dias) |
+| `alert_rules`, `alerts` | Regras editáveis e ocorrências dos alertas (fechados: 30 dias); `nq_*` = entrega ao NetQuasar |
 
 ### 15.2 Retenção e manutenção
 - A cada minuto: CPEs sem informe viram offline; tarefas vencidas viram *Venceu*.
+- A cada minuto também: alertas, guarda de disco e entrega dos alertas pendentes ao NetQuasar.
 - A cada hora (um worker por vez, por trava no banco): cria as partições de hoje até daqui a 2 dias, **apaga as
-  partições com mais de 30 dias** (rápido, sem `DELETE` linha a linha), limpa eventos, auditoria, hosts e tarefas
-  com mais de 30 dias e sessões vencidas.
+  partições mais velhas que a retenção** (rápido, sem `DELETE` linha a linha), limpa eventos, auditoria, hosts,
+  tarefas e alertas fechados pelos prazos de Configurações → Retenção (padrão 30 dias, de 7 a 90) e sessões vencidas.
 
 ### 15.3 Eventos da CPE
 
@@ -524,7 +607,10 @@ só com domínio (perfil `https`). Logs limitados a 10 MB × 3 por container. To
 
 ### 15.4 Fila (Redis)
 Stream `qacs:in` (teto aproximado de 500 mil mensagens), grupo `workers`. Mensagens `inform`, `collect` e
-`settings`, todas gravadas com "insere ou atualiza" (a ordem entre elas não estraga o dado). Mensagem não confirmada
+`settings`, gravadas com "insere ou atualiza". O worker lê a fila num só leitor e reparte as mensagens em
+`QACS_WORKERS` pistas pela CPE (OUI + serial): as mensagens de uma mesma sessão são processadas na ordem, e CPEs
+diferentes em paralelo. (Sem isso, o teste de carga mostrou ~9% das CPEs novas perdendo as credenciais de Connection
+Request: a gravação chegava antes do informe que cria a CPE.) Mensagem não confirmada
 por um worker que morreu é retomada depois de 2 minutos. Se o banco cair, o worker para de confirmar e tenta de novo;
 se o erro for do dado, descarta e registra no log.
 
@@ -605,7 +691,8 @@ código 1 e "a atualização falhou e o sistema voltou para X".
 quasaracs status                 versão, faixa, containers e saúde
 quasaracs logs [serviço]         segue o log (padrão: api; também cwmp, worker, postgres, redis)
 quasaracs restart
-quasaracs backup                 backup manual do banco
+quasaracs backup                 backup manual do banco (e envio ao S3, se ligado em Configurações → Backup)
+quasaracs backup-upload ARQUIVO  envia um backup já feito para o S3
 quasaracs backups                lista os backups
 quasaracs reset-password EMAIL   nova senha para um usuário
 quasaracs version
@@ -628,11 +715,12 @@ pasta com `.env` e backups. `uninstall.sh --apagar-tudo` remove também volumes,
 | `QACS_PANEL_ADDR` | `:8090` | Endereço do painel |
 | `QACS_CWMP_ADDR` | `:7547` | Endereço da porta CWMP |
 | `QACS_CWMP_TLS_ADDR`, `_CERT`, `_KEY` | vazios | HTTPS na porta CWMP (os três juntos) |
-| `QACS_CPE_NETWORKS` | `100.64.0.0/10,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Redes de onde as CPEs podem falar e para onde o Connection Request pode ir |
+| `QACS_CPE_NETWORKS` | `100.64.0.0/10,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Redes de onde as CPEs podem falar e para onde o Connection Request pode ir (o painel pode trocar em Configurações → Rede) |
 | `QACS_TRUSTED_PROXIES` | vazio | Proxies cujo `X-Forwarded-For` é aceito |
 | `QACS_SESSION_SECRET` | — (≥ 32, papel api) | Segredo do painel |
 | `QACS_DATA_KEY` | — (≥ 32) | Cifra dos segredos no banco e dos nonces Digest |
-| `QACS_WORKERS` | `4` | Consumidores da fila no worker |
+| `QACS_WORKERS` | `4` | Pistas do worker (mensagens processadas em paralelo, em ordem por CPE) |
+| `QACS_CWMP_MAX_SESSIONS` | pela faixa (300, 800, 1.500, 2.000) | Pedidos simultâneos na porta CWMP; acima disso a CPE recebe 503 com `Retry-After` aleatório de 30 a 300 s |
 | `QACS_TIER` | `2000` | Faixa de CPEs (intervalo padrão, recursos) |
 | `QACS_LICENSE_KEY`, `QACS_CENTRAL_URL`, `QACS_CENTRAL_PUBKEY` | vazios | Licença da Central |
 
@@ -652,8 +740,29 @@ No `.env` do servidor também: `QACS_PANEL_PORT`, `QACS_CWMP_PORT`, `QACS_PANEL_
 
 O instalador escolhe a faixa pela memória da VM (≥ 15 GB → 50.000; ≥ 7,5 GB → 10.000; senão 2.000), ou usa
 `QACS_TIER` do `.env`. Com 50.000 CPEs a 900 s chegam ~55 informes por segundo, e cada um vira uma linha de métrica
-por coleta: planeje o disco para 30 dias de histórico. Para crescer além disso, rodam mais containers `cwmp` e
-`worker` (a sessão está no Redis e o nonce é assinado, então qualquer nó atende qualquer CPE).
+por coleta: planeje o disco para 30 dias de histórico. Para crescer além disso, rodam mais containers `cwmp`
+(a sessão está no Redis e o nonce é assinado, então qualquer nó atende qualquer CPE); no `worker`, aumente
+`QACS_WORKERS` (a ordem por CPE só é garantida dentro de um processo worker).
+
+**Teste de carga (21/12/2026, no PC de desenvolvimento — não é a VM de produção):** Windows 11, 12 threads,
+PostgreSQL 16 e Redis 7 no Docker Desktop (configuração padrão), papel `all` num processo só, simulador na mesma
+máquina com um IP de origem por CPE (`127.x.y.z`).
+
+| Cenário | Resultado |
+|---|---|
+| Tempestade de boot, 5.000 CPEs novas, 150 simultâneas, `QACS_WORKERS=8` | sessões em 7,5 s (~700/s), p95 262 ms, 0 erro, 0 503; tudo gravado no banco em 45 s |
+| Mesma tempestade com CPEs já conhecidas, `QACS_WORKERS=32` | sessões em 8,7 s; fila zerada em 22 s (~680 mensagens/s no worker) |
+| Tempestade de boot, 20.000 CPEs conhecidas, 150 simultâneas, `QACS_WORKERS=32` | sessões em 60 s (~390/s), p95 655 ms, p99 797 ms, 0 erro; fila zerada em 93 s |
+| Regime, 20.000 CPEs a cada 300 s, 5 min | 67 sessões/s (= ~4.000 informes/min), sessão p50 58 ms / p95 65 ms / p99 75 ms, 0 erro, fila nunca passou de 37 mensagens |
+| Histórico sintético: 20.000 CPEs × 30 dias × 96 leituras/dia | 57 milhões de linhas, **8,2 GB**, carga em 2 min 40 s; histórico de uma CPE: 24 h p95 4 ms, 7 dias p95 7 ms, **30 dias p95 23 ms**; consulta do alerta de degradação (todas as CPEs) 0,58 s a cada 15 min; manutenção de partições 7 ms |
+
+Leituras:
+- Com 300 sessões simultâneas o **Windows** recusou conexões (fila de `accept` do sistema); o ACS não chegou a
+  responder 503. Na VM Linux isso tem de ser medido de novo — é lá que o limite `QACS_CWMP_MAX_SESSIONS` importa.
+- O teste achou e corrigiu um defeito: mensagens da mesma CPE fora de ordem no worker (§15.4).
+- Disco por extrapolação: ~140 bytes por leitura com índice → **50.000 CPEs a 900 s ≈ 20 GB** para 30 dias; a 300 s,
+  ≈ 60 GB. Use *Retenção* ou *Sem o histórico de métricas* no backup se o disco for pequeno.
+- Falta repetir na VM de produção (Linux, disco real) com 50.000 CPEs.
 
 ---
 
@@ -687,6 +796,23 @@ Os testes de ponta a ponta (`internal/acs/integration_test.go`) **apagam o esque
 - Connection Request com Digest (certo, senha errada, endereço fora das redes de CPE);
 - painel: assistente, credenciais do ACS, lista, tarefa (e repetida), técnico sem permissão de reiniciar, Modo
   Campo, proteção do cabeçalho `X-QACS`, interface servida e métricas do check-in.
+- alertas, guarda de disco e sincronização em massa (`alerts_test.go`);
+- Configurações (`settings_test.go`): redes das CPEs aplicadas na porta CWMP, IPs do painel atrás do proxy (e a
+  recusa de lista que trancaria o painel), retenção aplicada pela limpeza, limite de sessões com 503 + `Retry-After`,
+  backup de configuração cifrado para uma Central falsa (inclusive o pedido vindo no check-in), exportar → estragar →
+  importar, assinatura SigV4 conferida com o exemplo oficial da AWS e, com `QACS_TEST_S3`, envio real a um S3
+  (testado com SeaweedFS: `QACS_TEST_S3=http://CHAVE:SEGREDO@127.0.0.1:9010/bucket`), webhook do NetQuasar (abertura,
+  filtro por tipo, falha e nova tentativa, fechamento) e as consultas assinadas.
+
+**Teste de carga** (`cmd/qacs-sim` e `cmd/qacs-seedhist`, só para laboratório):
+
+```bash
+# CPEs simuladas (Digest, cookie, coleta completa, 3 hosts, 3% com sinal crítico)
+go run ./cmd/qacs-sim -url http://127.0.0.1:7547/ -user acs -pass SENHA -n 20000 -c 150 -mode storm
+go run ./cmd/qacs-sim -url … -n 20000 -mode steady -interval 300 -duration 5m
+# 30 dias de histórico sintético e tempo das consultas (cria CPEs SEED… se faltarem — nunca em produção)
+go run ./cmd/qacs-seedhist -db "$QACS_DATABASE_URL" -n 50000 -days 30 -interval 900
+```
 
 **Imagem local:** `docker build -t quasaracs:dev --build-arg VERSION=dev .`
 **Pacote do instalador:** `bash scripts/build-installer.sh` → `release/quasaracs-<versão>-installer.tar.gz`.
@@ -696,8 +822,9 @@ Os testes de ponta a ponta (`internal/acs/integration_test.go`) **apagam o esque
 
 ## 20. Mapa de rotas (interface e API)
 
-**Interface:** `/` Painel · `/cpes` · `/cpes/<id>?tab=geral|historico|hosts|acoes|eventos` · `/adocao` ·
-`/drivers` · `/usuarios` · `/auditoria` · `/sistema` · `/conta` · `/campo`.
+**Interface:** `/` Painel · `/cpes` · `/cpes/<id>?tab=geral|historico|hosts|acoes|eventos` · `/alertas` · `/sem-vinculo` · `/adocao` ·
+`/drivers` · `/configuracoes?tab=rede|retencao|backup|netquasar` · `/usuarios` · `/auditoria` · `/sistema` · `/conta` · `/campo` ·
+`/abrir?pppoe=|serial=|mac=` (link vindo do NetQuasar).
 
 **Porta CWMP:** `POST /` (qualquer caminho) para as CPEs · `GET /health` só do próprio servidor.
 
@@ -715,15 +842,25 @@ Os testes de ponta a ponta (`internal/acs/integration_test.go`) **apagam o esque
 | `POST /license/refresh` | `settings.manage` | Check-in agora |
 | `GET /dashboard` | `cpes.view` | Números do Painel |
 | `GET /cpes?q=&status=&page=` | `cpes.view` | Lista |
+| `GET /cpes/lookup?pppoe=|serial=|mac=` | `cpes.view` | Acha a CPE (link `/abrir`) |
 | `GET /cpes/{id}` · `/metrics?hours=` · `/events` · `/hosts` · `/tasks` | `cpes.view` | Detalhes e abas |
 | `GET /cpes/{id}/params` | `cpes.tree` | Valores padronizados da última coleta |
 | `POST /cpes/{id}/tasks` `{type, host}` | pela ação | `sync`, `ping`, `traceroute`, `reboot` |
+| `POST /cpes/bulk-sync` `{q, status}` | `cpes.sync` | Sincronizar a lista (até 500; `too_many` acima disso) |
 | `PUT /cpes/{id}/link` `{login,name,code}` ou `{auto:true}` | `cpes.link` | Vínculo manual |
 | `DELETE /cpes/{id}` | `cpes.delete` | Apaga a CPE e o histórico |
 | `GET /field/search?q=` | `field.use` | Modo Campo |
+| `GET /alerts?status=open\|closed&type=&page=` · `GET /alerts/summary` | `cpes.view` | Alertas · contagem e guarda de disco |
+| `POST /alerts/{id}/ack` | `alerts.manage` | Reconhecer |
+| `GET /alert-rules` · `PUT /alert-rules/{type}` `{enabled, threshold, window_min}` | `cpes.view` · `alerts.manage` | Regras |
 | `GET /drivers` | `cpes.view` | Lista de drivers |
 | `GET /drivers/{slug}/export` · `POST /drivers` · `DELETE /drivers/{slug}` | `drivers.manage` | Exportar, importar, apagar |
 | `GET` / `PUT /settings/acs` | `settings.manage` | Adoção e configurações |
+| `GET` / `PUT /settings/system` `{cpe_networks, panel_allowed_ips, retention}` | `settings.manage` | Configurações → Rede e Retenção |
+| `GET /backup` · `PUT /backup/s3` · `POST /backup/s3/test` · `GET /backup/s3/list` | `settings.manage` | Backup no S3 |
+| `POST /backup/config/send` · `GET /backup/config/export` · `POST /backup/config/import?secrets=1&users=1` | `settings.manage` | Backup de configuração |
+| `GET` / `PUT /settings/netquasar` · `POST /settings/netquasar/test` | `settings.manage` | Integração com o NetQuasar |
+| `GET /integrations/netquasar/cpe` · `PUT /integrations/netquasar/subscribers` | assinatura HMAC | Chamadas do NetQuasar (§5.9.1) |
 | `GET /users` · `POST /users` · `PUT /users/{id}` | `users.manage` | Usuários |
 | `GET /roles` · `PUT /roles/{id}` | `users.manage` | Perfis e permissões |
 | `GET /audit?page=` | `audit.view` | Auditoria |
@@ -731,7 +868,7 @@ Os testes de ponta a ponta (`internal/acs/integration_test.go`) **apagam o esque
 
 Respostas de erro: `{"error": "<código>", "message": "<texto para mostrar>"}`. Códigos comuns:
 `unauthenticated` (401), `forbidden`, `csrf`, `license_blocked` (403), `not_found`, `already_queued` (409),
-`rate_limited` (429), `totp_required`, `totp_invalid`.
+`rate_limited` (429), `totp_required`, `totp_invalid`, `ip_not_allowed` (403), `lockout`, `bad_signature` (401).
 
 ---
 
@@ -749,6 +886,11 @@ Respostas de erro: `{"error": "<código>", "message": "<texto para mostrar>"}`. 
 | CPE fica "offline" mas funciona | Intervalo da CPE maior que o esperado e ela recusou a gravação | Ver *Intervalo de informe* na aba Geral (marcado "a CPE recusou") |
 | Painel mostra **Acesso suspenso** | Licença bloqueada na Central ou sem contato há mais de 72 h | Sistema → Licença; testar acesso à Central; as CPEs seguem funcionando |
 | Fila crescendo no Painel | Worker parado ou banco lento | `quasaracs logs worker`; disco livre; aumentar `QACS_WORKERS` |
+| Aviso vermelho "Histórico pausado" | Disco acima de 85% (guarda de disco) | Liberar espaço ou aumentar o disco da VM; o histórico volta sozinho abaixo de 80% |
+| "Este endereço não pode abrir o painel" | IP fora de Configurações → Rede → IPs permitidos | Pelo próprio servidor: `docker compose exec postgres psql -U … -c "UPDATE settings SET value='' WHERE key='panel_allowed_ips'"` (vale em até 30 s) |
+| Log "limite de N pedidos simultâneos atingido; respondendo 503" | Muitas CPEs ao mesmo tempo (volta de energia) | Normal por alguns minutos: elas voltam em 30–300 s. Se for constante, subir `QACS_CWMP_MAX_SESSIONS` ou a faixa |
+| Backup no S3 com erro | Chave, bucket ou região errados; relógio do servidor fora | Configurações → Backup → **Testar** mostra a resposta do S3 |
+| NetQuasar não recebe os alertas | Endereço ou segredo diferentes dos dois lados | Configurações → NetQuasar → **Enviar teste**; "falhando" mostra o último erro |
 | Esqueci a senha | — | `quasaracs reset-password email@dominio` |
 | Atualização falhou | Nova versão não respondeu | O instalador já voltou sozinho; ver o log em `/var/log/quasaracs/` e o backup em `/opt/quasaracs/backups/` |
 
@@ -760,14 +902,18 @@ Respostas de erro: `{"error": "<código>", "message": "<texto para mostrar>"}`. 
 (PostgreSQL 16 + Redis) e o binário com licença obrigatória. **Ainda não rodou numa VM de verdade nem com uma CPE
 real.**
 
-Próximos passos (roteiro §21):
-1. Primeira instalação pela Central numa VM de teste e primeira CPE real.
-2. Drivers das famílias mais comuns, homologados na bancada; "Sugerir driver" a partir de uma CPE desconhecida.
-3. Alertas (sinal crítico, queda em massa) e guarda de disco.
-4. Telas que faltam: Sem vínculo, Alertas, Configurações completas, ação em massa.
-5. Backup de configuração na Central e do banco em B2/S3/R2.
-6. Integração com o NetQuasar.
-7. Testes de carga por faixa.
+**v0.2.0 (21/12/2026):** alertas e guarda de disco; telas Alertas, Sem vínculo e **Configurações** (rede, IPs do
+painel, retenção, backup, NetQuasar); backup de configuração na Central e do banco no S3; integração com o NetQuasar
+(lado do ACS); limite de sessões na porta CWMP; simulador de CPEs e teste de carga (§18), que achou e corrigiu a
+ordem das mensagens no worker.
 
-Na Central ainda faltam: backup de configuração para projetos, o campo "CPEs previstas" (faixa) e o aviso de faixa
-no plano (roteiro §22).
+Próximos passos (roteiro §21):
+1. Primeira instalação pela Central numa VM de teste e primeira CPE real; repetir o teste de carga na VM (Linux)
+   com 50.000 CPEs.
+2. Drivers das famílias mais comuns, homologados na bancada; "Sugerir driver" a partir de uma CPE desconhecida.
+3. Alerta de PPPoE instável (precisa de notificação de mudança de valor, depois da bancada).
+4. No NetQuasar: receber o webhook `acs.alert.*`, enviar os nomes dos assinantes (`PUT …/subscribers`), cruzar a
+   queda em massa com OLT/PON e mostrar o bloco da CPE com o link `/abrir`.
+
+Na Central ainda faltam: o campo "CPEs previstas" (faixa) e o aviso de faixa no plano (roteiro §22). O backup de
+configuração de projetos já existe nela.

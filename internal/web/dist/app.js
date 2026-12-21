@@ -18,6 +18,7 @@ const can = p => ME && ME.permissions.includes(p);
 const fmtDate = s => s ? new Date(s).toLocaleString('pt-BR') : '—';
 const ago = s => { if (!s) return 'nunca'; const d = (Date.now() - new Date(s)) / 1000; if (d < 60) return 'agora'; if (d < 3600) return Math.floor(d/60) + ' min'; if (d < 86400) return Math.floor(d/3600) + ' h'; return Math.floor(d/86400) + ' d'; };
 const dur = s => { if (s == null) return '—'; s = +s; const d = Math.floor(s/86400), h = Math.floor(s%86400/3600), m = Math.floor(s%3600/60); return (d? d+'d ' : '') + h + 'h ' + m + 'm'; };
+const fmtBytes = n => n == null ? '—' : n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(1).replace('.', ',') + ' MB' : (n / 1e9).toFixed(2).replace('.', ',') + ' GB';
 const dbm = v => v == null ? '—' : (+v).toFixed(2) + ' dBm';
 const STATUS = { online: 'Online', offline: 'Offline', critical_signal: 'Sinal crítico' };
 const pill = s => `<span class="pill ${esc(s)}">${esc(STATUS[s] || s)}</span>`;
@@ -75,8 +76,11 @@ function loginScreen() {
 const PAGES = [
   ['/', 'Painel', 'cpes.view', pageDashboard],
   ['/cpes', 'CPEs', 'cpes.view', pageCPEs],
+  ['/alertas', 'Alertas', 'cpes.view', pageAlerts],
+  ['/sem-vinculo', 'Sem vínculo', 'cpes.view', pageUnlinked],
   ['/adocao', 'Adoção', 'settings.manage', pageAdoption],
   ['/drivers', 'Drivers', 'cpes.view', pageDrivers],
+  ['/configuracoes', 'Configurações', 'settings.manage', pageSettings],
   ['/usuarios', 'Usuários', 'users.manage', pageUsers],
   ['/auditoria', 'Auditoria', 'audit.view', pageAudit],
   ['/sistema', 'Sistema', null, pageSystem],
@@ -90,13 +94,16 @@ function route() {
   if (!ME) return loginScreen();
   const p = location.pathname;
   if (p.startsWith('/campo')) return fieldMode();
+  if (p === '/abrir') return openLink();
   if (!can('cpes.view') && can('field.use')) return go('/campo');
   const nav = PAGES.filter(x => !x[2] || can(x[2]));
   $app.innerHTML = `<div class="layout"><nav class="side"><span class="brand">QuasarACS</span>
-    ${nav.map(x => `<a href="${x[0]}" data-go class="${(x[0] === '/' ? p === '/' : p.startsWith(x[0])) ? 'active' : ''}">${x[1]}</a>`).join('')}
+    ${nav.map(x => `<a href="${x[0]}" data-go data-nav="${x[0]}" class="${(x[0] === '/' ? p === '/' : p.startsWith(x[0])) ? 'active' : ''}">${x[1]}</a>`).join('')}
     ${can('field.use') ? '<a href="/campo" data-go>Modo Campo</a>' : ''}
-    <div class="who">${esc(ME.name)}<br>${esc(ME.role_name)}<br><a href="#" id="logout">Sair</a></div></nav><main class="main" id="main"></main></div>`;
+    <div class="who">${esc(ME.name)}<br>${esc(ME.role_name)}<br><a href="#" id="logout">Sair</a></div></nav>
+    <main class="main"><div id="topban"></div><div id="main"></div></main></div>`;
   document.getElementById('logout').onclick = async e => { e.preventDefault(); await api('/auth/logout', { method: 'POST' }); ME = null; go('/'); };
+  if (can('cpes.view')) refreshSummary();
   const main = document.getElementById('main');
   const m = p.match(/^\/cpes\/([0-9a-f-]{36})/);
   if (m) return pageCPE(main, m[1]);
@@ -104,13 +111,31 @@ function route() {
   page[3](main).catch(e => { if (e.message !== 'auth' && e.message !== 'license') main.innerHTML = `<div class="err">${esc(e.message)}</div>`; });
 }
 
+// Alertas abertos no menu e aviso da guarda de disco no topo de toda tela.
+async function refreshSummary() {
+  try {
+    const s = await api('/alerts/summary');
+    const a = document.querySelector('a[data-nav="/alertas"]');
+    if (a) a.innerHTML = 'Alertas' + (s.open ? `<span class="badge ${s.critical ? '' : 'warn'}">${s.open}</span>` : '');
+    const b = document.getElementById('topban');
+    if (b) b.innerHTML = s.disk_guard ? '<div class="banner bad">Histórico pausado por falta de espaço em disco (acima de 85%). O estado atual das CPEs continua sendo atualizado; o histórico volta sozinho abaixo de 80%.</div>' : '';
+  } catch (_) {}
+}
+
+const ALERTS = { signal_critical: 'Sinal crítico', signal_degradation: 'Degradação de sinal', reboot_loop: 'CPE reiniciando',
+  mass_offline: 'Queda em massa', high_temperature: 'Temperatura alta', disk_guard: 'Guarda de disco' };
+const cpeLabel = a => a.cpe_id ? `<a href="/cpes/${esc(a.cpe_id)}" data-go class="mono">${esc(a.serial_number || a.cpe_id.slice(0, 8))}</a>` : '<span class="muted">—</span>';
+
 // ---------- páginas ----------
 async function pageDashboard(el) {
   const d = await api('/dashboard');
   const k = (v, l) => `<div class="card kpi"><div class="v">${esc(v ?? 0)}</div><div class="l">${l}</div></div>`;
   el.innerHTML = `<h2>Painel</h2><div class="kpis">${k(d.cpes_total, 'CPEs')}${k(d.cpes_online, 'Online')}${k(d.cpes_critical, 'Sinal crítico')}
-    ${k(d.cpes_offline, 'Offline')}${k(d.cpes_unlinked, 'Sem vínculo')}${k(d.informs_per_min, 'Informes/min')}${k(d.queue_backlog, 'Fila')}</div>
+    ${k(d.cpes_offline, 'Offline')}${k(d.cpes_unlinked, 'Sem vínculo')}${k(d.alerts_open, 'Alertas abertos')}${k(d.informs_per_min, 'Informes/min')}${k(d.queue_backlog, 'Fila')}</div>
     ${d.cpes_total ? '' : `<div class="banner">Nenhuma CPE informou ainda. Veja em <a href="/adocao" data-go>Adoção</a> o que configurar nas CPEs.</div>`}
+    ${(d.alerts || []).length ? `<div class="card" style="margin-bottom:14px"><h3 style="margin-top:0">Alertas abertos</h3><table><tr><th>Tipo</th><th>Alerta</th><th>CPE</th><th>Desde</th></tr>
+      ${d.alerts.map(a => `<tr><td><span class="pill ${esc(a.severity)}">${esc(ALERTS[a.type] || a.type)}</span></td><td>${esc(a.title)}</td><td>${cpeLabel(a)}</td><td>${ago(a.opened_at)}</td></tr>`).join('')}</table>
+      <div class="small" style="margin-top:8px"><a href="/alertas" data-go>Ver todos</a></div></div>` : ''}
     <div class="card"><h3 style="margin-top:0">Por fabricante</h3><table><tr><th>Fabricante</th><th>CPEs</th></tr>
     ${(d.by_manufacturer || []).map(x => `<tr><td>${esc(x.manufacturer || '(sem nome)')}</td><td>${x.count}</td></tr>`).join('') || '<tr><td colspan=2 class="muted">—</td></tr>'}</table></div>`;
 }
@@ -119,9 +144,17 @@ async function pageCPEs(el) {
   const qs = new URLSearchParams(location.search);
   el.innerHTML = `<h2>CPEs</h2><div class="toolbar"><input id="q" placeholder="Serial, login PPPoE, MAC, IP, modelo, assinante" value="${esc(qs.get('q') || '')}">
     <select id="st"><option value="">Todas</option><option value="online">Online</option><option value="critical_signal">Sinal crítico</option>
-    <option value="offline">Offline</option><option value="unlinked">Sem vínculo</option><option value="generic">Driver genérico</option></select></div>
+    <option value="offline">Offline</option><option value="unlinked">Sem vínculo</option><option value="generic">Driver genérico</option></select>
+    ${can('cpes.sync') ? '<button class="btn" id="bulk">Sincronizar a lista</button>' : ''}<span id="bm" class="small muted" style="align-self:center"></span></div>
     <div class="card tbl" id="list"></div>`;
   const q = el.querySelector('#q'), st = el.querySelector('#st'); st.value = qs.get('status') || '';
+  const bulk = el.querySelector('#bulk');
+  if (bulk) bulk.onclick = async () => {
+    const r0 = await api(`/cpes?q=${encodeURIComponent(q.value)}&status=${st.value}&page=1`);
+    if (!r0.total) return;
+    if (!confirm(`Pedir "Sincronizar agora" para ${r0.total} CPE(s) da lista (máximo 500 por vez)?`)) return;
+    try { const r = await api('/cpes/bulk-sync', { method: 'POST', body: { q: q.value, status: st.value } }); el.querySelector('#bm').textContent = r.message; }
+    catch (e) { el.querySelector('#bm').textContent = e.message; } };
   let page = 1, t;
   const load = async () => {
     const r = await api(`/cpes?q=${encodeURIComponent(q.value)}&status=${st.value}&page=${page}`);
@@ -139,6 +172,63 @@ async function pageCPEs(el) {
   q.oninput = () => { clearTimeout(t); t = setTimeout(() => { page = 1; load(); }, 300); };
   st.onchange = () => { page = 1; load(); };
   await load();
+}
+
+async function pageAlerts(el) {
+  const qs = new URLSearchParams(location.search);
+  const status = qs.get('status') === 'closed' ? 'closed' : 'open', type = qs.get('type') || '';
+  const list = await api(`/alerts?status=${status}&type=${encodeURIComponent(type)}`);
+  const set = (k, v) => { const u = new URLSearchParams(location.search); v ? u.set(k, v) : u.delete(k); history.replaceState(null, '', '/alertas?' + u); pageAlerts(el); };
+  el.innerHTML = `<h2>Alertas</h2>
+    <div class="tabs"><a href="#" data-s="open" class="${status === 'open' ? 'active' : ''}">Abertos</a><a href="#" data-s="closed" class="${status === 'closed' ? 'active' : ''}">Fechados (30 dias)</a></div>
+    <div class="toolbar"><select id="ty"><option value="">Todos os tipos</option>${Object.entries(ALERTS).map(([k, v]) => `<option value="${k}" ${k === type ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+    <p class="small muted">Um alerta fecha sozinho quando a condição some. Reconhecer só registra que alguém já está cuidando.</p>
+    <div class="card tbl"><table><tr><th>Tipo</th><th>Alerta</th><th>CPE</th><th>Assinante</th><th>Aberto</th><th>${status === 'open' ? 'Última verificação' : 'Fechado'}</th><th>Reconhecido</th></tr>
+    ${list.map(a => `<tr><td><span class="pill ${esc(a.severity)}">${esc(ALERTS[a.type] || a.type)}</span></td><td style="white-space:normal">${esc(a.title)}</td>
+      <td>${cpeLabel(a)}<div class="small muted">${esc([a.manufacturer, a.product_class].filter(Boolean).join(' '))}</div></td>
+      <td>${esc(a.subscriber_name || a.pppoe_username || '')}</td><td title="${esc(fmtDate(a.opened_at))}">${ago(a.opened_at)}</td>
+      <td>${status === 'open' ? ago(a.last_seen_at) : fmtDate(a.closed_at)}</td>
+      <td>${a.ack_by ? esc(a.ack_by) + ' <span class="small muted">' + ago(a.ack_at) + '</span>' : (status === 'open' && can('alerts.manage') ? `<a href="#" data-ack="${a.id}">Reconhecer</a>` : '—')}</td></tr>`).join('')
+      || `<tr><td colspan=7 class="muted">${status === 'open' ? 'Nenhum alerta aberto.' : 'Nenhum alerta fechado.'}</td></tr>`}</table></div>
+    <div class="card" id="rules" style="margin-top:14px"></div>`;
+  el.querySelectorAll('[data-s]').forEach(a => a.onclick = e => { e.preventDefault(); set('status', a.dataset.s === 'closed' ? 'closed' : ''); });
+  el.querySelector('#ty').onchange = e => set('type', e.target.value);
+  el.querySelectorAll('[data-ack]').forEach(a => a.onclick = async e => { e.preventDefault(); await api(`/alerts/${a.dataset.ack}/ack`, { method: 'POST' }); pageAlerts(el); });
+  const R = el.querySelector('#rules'), rr = await api('/alert-rules'), edit = can('alerts.manage');
+  const desc = {
+    signal_critical: ['Sinal crítico', `RX abaixo de ${rr.signal_critical_dbm} dBm (ajuste em Adoção) ou acima do limite (saturação)`, 'acima de (dBm)', null],
+    signal_degradation: ['Degradação de sinal', 'RX da última hora caiu, comparado com a mesma hora da janela', 'queda (dB)', 'janela (min)'],
+    reboot_loop: ['CPE reiniciando', 'Número de reinícios dentro da janela', 'reinícios', 'janela (min)'],
+    mass_offline: ['Queda em massa', 'CPEs que pararam de informar na mesma janela: um alerta só, não um por CPE', 'CPEs', 'janela (min)'],
+    high_temperature: ['Temperatura alta', 'Temperatura do transceptor', 'acima de (°C)', null],
+  };
+  R.innerHTML = `<h3 style="margin-top:0">Regras</h3>${rr.rules.map(x => { const d = desc[x.type] || [x.type, '', 'limite', 'janela'];
+    return `<div class="rule" data-rule="${esc(x.type)}"><div><b>${d[0]}</b><div class="small muted">${d[1]}</div></div>
+      <div><div class="small muted">${d[2]}</div><input type="number" step="0.5" name="threshold" value="${esc(x.threshold)}" ${edit ? '' : 'disabled'}></div>
+      <div>${d[3] ? `<div class="small muted">${d[3]}</div><input type="number" name="window_min" value="${esc(x.window_min)}" ${edit ? '' : 'disabled'}>` : ''}</div>
+      <div><label style="margin:0"><input type="checkbox" name="enabled" ${x.enabled ? 'checked' : ''} ${edit ? '' : 'disabled'} style="width:auto"> ligada</label></div></div>`; }).join('')}
+    ${edit ? '<div class="actions" style="margin-top:12px"><button class="btn primary" id="sv">Salvar regras</button><span id="rm" class="small muted" style="align-self:center"></span></div>' : ''}`;
+  const sv = R.querySelector('#sv');
+  if (sv) sv.onclick = async () => {
+    try { for (const row of R.querySelectorAll('[data-rule]')) {
+        const body = { enabled: row.querySelector('[name=enabled]').checked, threshold: +row.querySelector('[name=threshold]').value };
+        const wi = row.querySelector('[name=window_min]'); if (wi) body.window_min = +wi.value;
+        await api('/alert-rules/' + row.dataset.rule, { method: 'PUT', body }); }
+      R.querySelector('#rm').textContent = 'Salvo. Vale na próxima verificação (até 1 minuto).'; }
+    catch (e) { R.querySelector('#rm').textContent = e.message; } };
+}
+
+async function pageUnlinked(el) {
+  const r = await api('/cpes?status=unlinked&page=1');
+  el.innerHTML = `<h2>Sem vínculo</h2><p class="muted">CPEs sem login PPPoE lido (bridge, IPoE, IP fixo) e sem vínculo manual. Informe o login ou o código do assinante para vincular.</p>
+    <div class="card tbl"><table><tr><th>Serial</th><th>Modelo</th><th>IP</th><th>Situação</th><th>Vista pela 1.ª vez</th><th>Último informe</th>${can('cpes.link') ? '<th>Vincular a</th>' : ''}</tr>
+    ${r.items.map(c => `<tr><td class="mono"><a href="/cpes/${esc(c.id)}" data-go>${esc(c.serial_number)}</a></td><td>${esc(c.manufacturer)} ${esc(c.product_class)}</td>
+      <td class="mono">${esc(c.remote_ip || '')}</td><td>${pill(c.status)}</td><td>${ago(c.first_seen_at)}</td><td>${ago(c.last_inform_at)}</td>
+      ${can('cpes.link') ? `<td><div class="copy"><input data-lk="${esc(c.id)}" placeholder="Login ou código" style="min-width:160px"><button class="btn" data-lkb="${esc(c.id)}">Vincular</button></div><div class="small err" id="lm-${esc(c.id)}"></div></td>` : ''}</tr>`).join('')
+      || `<tr><td colspan=7 class="muted">Todas as CPEs estão vinculadas.</td></tr>`}</table>
+    ${r.total > r.items.length ? `<div class="small muted" style="margin-top:8px">Mostrando ${r.items.length} de ${r.total}. Use a busca em <a href="/cpes?status=unlinked" data-go>CPEs</a> para achar as outras.</div>` : ''}</div>`;
+  el.querySelectorAll('[data-lkb]').forEach(b => b.onclick = async () => { const id = b.dataset.lkb, v = el.querySelector(`[data-lk="${id}"]`).value;
+    try { await api(`/cpes/${id}/link`, { method: 'PUT', body: { login: v } }); pageUnlinked(el); } catch (e) { el.querySelector('#lm-' + id).textContent = e.message; } });
 }
 
 function chart(points, key, label, unit) {
@@ -355,3 +445,150 @@ function fieldMode() {
 }
 
 boot();
+
+// ---------- Link vindo do NetQuasar: /abrir?pppoe=…|serial=…|mac=… ----------
+async function openLink() {
+  const qs = new URLSearchParams(location.search);
+  const k = ['pppoe', 'serial', 'mac'].find(x => qs.get(x));
+  if (!k) return go('/cpes');
+  try {
+    const r = await api('/cpes/lookup?' + k + '=' + encodeURIComponent(qs.get(k)));
+    if (r.items.length === 1) return go('/cpes/' + r.items[0].id);
+    history.replaceState(null, '', '/cpes?q=' + encodeURIComponent(qs.get(k))); route();
+  } catch (e) { if (e.message !== 'auth') go('/cpes'); }
+}
+
+// ---------- Configurações: rede, retenção, backup, NetQuasar ----------
+async function pageSettings(el) {
+  const tab = new URLSearchParams(location.search).get('tab') || 'rede';
+  const tabs = [['rede', 'Rede'], ['retencao', 'Retenção'], ['backup', 'Backup'], ['netquasar', 'NetQuasar']];
+  el.innerHTML = `<h2>Configurações</h2><div class="tabs">${tabs.map(t => `<a href="?tab=${t[0]}" data-tab="${t[0]}" class="${tab === t[0] ? 'active' : ''}">${t[1]}</a>`).join('')}</div><div id="st"></div>`;
+  el.querySelectorAll('[data-tab]').forEach(a => a.onclick = e => { e.preventDefault(); history.replaceState(null, '', '?tab=' + a.dataset.tab); pageSettings(el); });
+  const box = el.querySelector('#st');
+  await ({ rede: setNetwork, retencao: setRetention, backup: setBackup, netquasar: setNetQuasar }[tab] || setNetwork)(box);
+}
+const msg = (el, sel, text, ok) => { const m = el.querySelector(sel); m.className = ok ? 'okmsg' : 'err'; m.textContent = text; };
+
+async function setNetwork(el) {
+  const s = await api('/settings/system');
+  const h = s.https;
+  el.innerHTML = `<div class="grid2"><form class="card" id="f"><h3 style="margin-top:0">Redes das CPEs</h3>
+      <p class="small muted">Só CPEs destes endereços falam com a porta CWMP, e o ACS só faz Connection Request para dentro delas. Vazio = o padrão do servidor (${esc(s.cpe_networks_env.join(', '))}).</p>
+      <label>Redes (CIDR, separadas por vírgula)</label><textarea name="cpe" rows="3" placeholder="${esc(s.cpe_networks_env.join(', '))}">${esc(s.cpe_networks)}</textarea>
+      <p class="small muted">Em vigor: <span class="mono">${esc(s.cpe_networks_active.join(', '))}</span></p>
+      <h3>IPs que podem abrir o painel</h3>
+      <p class="small muted">Vazio = qualquer endereço (a senha e o 2FA continuam valendo). Seu endereço agora: <b class="mono">${esc(s.your_ip)}</b>. A integração com o NetQuasar tem assinatura própria e não passa por esta lista.</p>
+      <textarea name="panel" rows="2" placeholder="ex.: 200.200.0.0/24, 10.10.0.5">${esc(s.panel_allowed_ips)}</textarea>
+      <button class="btn primary" style="margin-top:12px">Salvar</button><div id="m"></div></form>
+    <div class="card"><h3 style="margin-top:0">HTTPS</h3><div class="kv">
+      <div>Painel</div><div>${h.panel ? 'HTTPS (domínio configurado pela Central)' : 'HTTP — configure um domínio na Central NQ para ter HTTPS'}</div>
+      <div>Porta CWMP</div><div class="mono">${esc(h.cwmp_addr)} (HTTP + Digest)</div>
+      <div>CWMP com TLS</div><div>${h.cwmp_tls ? 'ligado em ' + esc(h.cwmp_tls_addr) : 'desligado'}</div>
+      <div>Limite simultâneo</div><div>${esc(s.max_sessions)} pedidos na porta CWMP (faixa ${esc(s.tier)}); acima disso a CPE recebe 503 e volta em 30–300 s</div></div>
+      <p class="small muted">Domínio e certificado são definidos na instalação pela Central NQ; aqui é só leitura.</p></div></div>`;
+  const f = el.querySelector('#f');
+  f.onsubmit = async e => { e.preventDefault();
+    try { await api('/settings/system', { method: 'PUT', body: { cpe_networks: f.cpe.value, panel_allowed_ips: f.panel.value } }); msg(el, '#m', 'Salvo. A porta CWMP aplica em até 30 s.', true); }
+    catch (x) { msg(el, '#m', x.message); } };
+}
+
+async function setRetention(el) {
+  const s = await api('/settings/system');
+  const [lo, hi] = s.retention_limits;
+  const gb = (s.metrics_bytes_per_day / 1e9);
+  const row = (k, label, help) => `<label>${label}</label><input name="${k}" type="number" min="${lo}" max="${hi}" value="${s.retention[k]}"><div class="small muted">${help}</div>`;
+  el.innerHTML = `<form class="card" id="f" style="max-width:560px"><h3 style="margin-top:0">Quanto tempo guardar (dias, ${lo} a ${hi})</h3>
+    ${row('metrics', 'Histórico de métricas (sinal, tráfego, Wi-Fi)', `Estimativa com ${s.cpes} CPEs a cada ${s.inform_interval_s}s: ~${gb < 0.01 ? '<0,01' : gb.toFixed(2).replace('.', ',')} GB por dia de histórico.`)}
+    ${row('events', 'Eventos, tarefas e alertas fechados', 'Boots, quedas, mudanças de PPPoE, ações feitas nas CPEs.')}
+    ${row('hosts', 'Dispositivos vistos na LAN/Wi-Fi', 'Some da lista quem não aparece há mais que isso.')}
+    ${row('audit', 'Auditoria', 'Quem fez o quê no painel.')}
+    <p class="small muted">A limpeza roda a cada hora. Aumentar o prazo não traz de volta o que já foi apagado.</p>
+    <button class="btn primary">Salvar</button><div id="m"></div></form>`;
+  const f = el.querySelector('#f');
+  f.onsubmit = async e => { e.preventDefault();
+    const retention = Object.fromEntries(['metrics', 'events', 'hosts', 'audit'].map(k => [k, +f[k].value]));
+    try { await api('/settings/system', { method: 'PUT', body: { retention } }); msg(el, '#m', 'Salvo.', true); } catch (x) { msg(el, '#m', x.message); } };
+}
+
+async function setBackup(el) {
+  const b = await api('/backup');
+  const c = b.config || {}, s = b.s3, l = b.s3_last;
+  el.innerHTML = `<div class="grid2"><div class="card"><h3 style="margin-top:0">Backup de configuração</h3>
+      <p class="small muted">Configurações, regras de alerta, drivers enviados, assinantes cadastrados, perfis e usuários (sem histórico das CPEs).
+      ${b.central ? 'Vai cifrado para a Central NQ todo dia e quando a Central pede.' : 'Sem licença da Central NQ: use o arquivo.'}</p>
+      <div class="kv"><div>Último envio aceito</div><div>${fmtDate(c.last_ok_at)}</div><div>Última tentativa</div><div>${fmtDate(c.last_try_at)}</div>
+      ${c.last_error ? `<div>Erro</div><div class="err">${esc(c.last_error)}</div>` : ''}</div>
+      <div class="actions" style="margin-top:12px">${b.central ? '<button class="btn" id="send">Enviar agora para a Central</button>' : ''}
+        <a class="btn" href="/api/v1/backup/config/export">Baixar arquivo</a></div><div id="cm"></div>
+      <h3>Restaurar de um arquivo</h3><p class="small muted">Nada é apagado: o que está no arquivo é criado ou atualizado.</p>
+      <input type="file" id="file" accept=".json,application/json">
+      <label><input type="checkbox" id="sec" checked style="width:auto"> Restaurar senha do ACS e segredos (S3, NetQuasar)</label>
+      <label><input type="checkbox" id="usr" style="width:auto"> Restaurar perfis e usuários (a senha volta a ser a do backup; 2FA precisa ser ligado de novo)</label>
+      <button class="btn" id="imp" style="margin-top:8px">Importar</button><div id="im"></div></div>
+    <form class="card" id="f"><h3 style="margin-top:0">Banco de dados no S3</h3>
+      <p class="small muted">${esc(b.local_db)} Com o envio ligado, cada backup diário também vai para um armazenamento S3 (AWS, Backblaze B2, Cloudflare R2, Wasabi, MinIO) e os mais velhos que o prazo são apagados de lá (os 3 mais novos ficam sempre).</p>
+      <label><input type="checkbox" name="enabled" ${s.enabled ? 'checked' : ''} style="width:auto"> Enviar o backup diário para o S3</label>
+      <label>Endereço</label><input name="endpoint" value="${esc(s.endpoint)}" placeholder="https://s3.us-east-005.backblazeb2.com">
+      <div class="grid2" style="gap:8px"><div><label>Região</label><input name="region" value="${esc(s.region)}" placeholder="us-east-1 (R2: auto)"></div>
+        <div><label>Bucket</label><input name="bucket" value="${esc(s.bucket)}"></div></div>
+      <div class="grid2" style="gap:8px"><div><label>Pasta (prefixo)</label><input name="prefix" value="${esc(s.prefix)}"></div>
+        <div><label>Guardar por (dias)</label><input name="keep_days" type="number" min="1" max="365" value="${esc(s.keep_days)}"></div></div>
+      <label>Chave de acesso</label><input name="access_key" value="${esc(s.access_key)}" autocomplete="off">
+      <label>Segredo</label><input name="secret" type="password" autocomplete="new-password" placeholder="${s.has_secret ? '•••••• (guardado; preencha só para trocar)' : ''}">
+      <label><input type="checkbox" name="skip_metrics" ${s.skip_metrics ? 'checked' : ''} style="width:auto"> Sem o histórico de métricas (backup bem menor; volta só o estado atual)</label>
+      <div class="actions" style="margin-top:12px"><button class="btn primary">Salvar</button><button type="button" class="btn" id="test">Testar</button><button type="button" class="btn" id="ls">Ver backups no S3</button></div>
+      <div id="m"></div>
+      ${l ? `<p class="small ${l.ok ? 'muted' : 'err'}">Último envio: ${fmtDate(l.at)} — ${l.ok ? `ok, ${esc(l.key)} (${fmtBytes(l.size)})${l.pruned ? ', ' + l.pruned + ' antigos apagados' : ''}` : esc(l.error)}</p>` : ''}
+      <div id="list"></div></form></div>`;
+  const send = el.querySelector('#send');
+  if (send) send.onclick = async () => { send.disabled = true; msg(el, '#cm', 'Enviando…', true);
+    try { await api('/backup/config/send', { method: 'POST' }); setBackup(el); } catch (x) { msg(el, '#cm', x.message); send.disabled = false; } };
+  el.querySelector('#imp').onclick = async () => { const fl = el.querySelector('#file').files[0]; if (!fl) return msg(el, '#im', 'Escolha o arquivo.');
+    if (!confirm('Importar o backup ' + fl.name + '? As configurações deste servidor serão substituídas pelas do arquivo.')) return;
+    try { const r = await api(`/backup/config/import?secrets=${el.querySelector('#sec').checked ? 1 : 0}&users=${el.querySelector('#usr').checked ? 1 : 0}`, { method: 'POST', body: await fl.text() });
+      msg(el, '#im', `Restaurado: ${r.settings} configurações, ${r.secrets} segredos, ${r.alert_rules} regras, ${r.drivers} drivers, ${r.subscribers} assinantes, ${r.roles} perfis, ${r.users} usuários.` + (r.skipped.length ? ' Ignorados: ' + r.skipped.join('; ') : ''), true);
+    } catch (x) { msg(el, '#im', x.message); } };
+  const f = el.querySelector('#f');
+  const body = () => ({ enabled: f.enabled.checked, endpoint: f.endpoint.value, region: f.region.value, bucket: f.bucket.value, prefix: f.prefix.value,
+    keep_days: +f.keep_days.value, access_key: f.access_key.value, secret: f.secret.value, skip_metrics: f.skip_metrics.checked });
+  f.onsubmit = async e => { e.preventDefault(); try { await api('/backup/s3', { method: 'PUT', body: body() }); msg(el, '#m', 'Salvo.', true); f.secret.value = ''; } catch (x) { msg(el, '#m', x.message); } };
+  el.querySelector('#test').onclick = async () => { msg(el, '#m', 'Testando (grava, lista e apaga um arquivo pequeno)…', true);
+    try { await api('/backup/s3', { method: 'PUT', body: body() }); await api('/backup/s3/test', { method: 'POST' }); msg(el, '#m', 'Funcionou: gravar, listar e apagar no bucket.', true); } catch (x) { msg(el, '#m', x.message); } };
+  el.querySelector('#ls').onclick = async () => { const L = el.querySelector('#list'); L.textContent = 'Carregando…';
+    try { const r = await api('/backup/s3/list');
+      L.innerHTML = r.items.length ? `<table><tr><th>Arquivo</th><th>Tamanho</th><th>Data</th></tr>${r.items.map(o => `<tr><td class="mono small">${esc(o.key)}</td><td>${fmtBytes(o.size)}</td><td>${fmtDate(o.last_modified)}</td></tr>`).join('')}</table>` : '<p class="small muted">Nenhum backup no bucket.</p>';
+    } catch (x) { L.innerHTML = `<div class="err">${esc(x.message)}</div>`; } };
+}
+
+async function setNetQuasar(el) {
+  const n = await api('/settings/netquasar');
+  const s = n.settings;
+  const types = Object.keys(ALERTS);
+  const base = (n.panel_public_url || location.origin) + n.api_base;
+  el.innerHTML = `<div class="grid2"><form class="card" id="f"><h3 style="margin-top:0">Alertas para o NetQuasar</h3>
+      <p class="small muted">Cada alerta aberto e fechado vai por webhook (POST JSON assinado com HMAC-SHA256, como o webhook de equipamentos do NetQuasar). A queda em massa leva a lista das CPEs afetadas (PPPoE, serial, IP) para o NetQuasar cruzar com OLT/PON.</p>
+      <label>Endereço do webhook no NetQuasar</label><input name="webhook_url" value="${esc(s.webhook_url)}" placeholder="https://netquasar.provedor.com.br/api/…">
+      <label>Tipos enviados (nenhum marcado = todos)</label>
+      <div>${types.map(t => `<label style="display:inline-block;margin-right:12px"><input type="checkbox" name="ev" value="${t}" ${s.events.includes(t) ? 'checked' : ''} style="width:auto"> ${esc(ALERTS[t])}</label>`).join('')}</div>
+      <label>Endereço do NetQuasar (para links)</label><input name="panel_url" value="${esc(s.panel_url)}" placeholder="https://netquasar.provedor.com.br">
+      <label>Endereço público deste painel (para os links da CPE nos alertas)</label><input name="panel_public_url" value="${esc(n.panel_public_url)}" placeholder="${esc(location.origin)}">
+      <label>Segredo compartilhado</label><div class="small muted">${s.has_secret ? 'Guardado. Gere um novo só se o NetQuasar for reconfigurado.' : 'Ainda não há: será gerado ao salvar com o webhook.'}</div>
+      <label><input type="checkbox" name="new_secret" style="width:auto"> Gerar segredo novo (aparece uma vez)</label>
+      <div class="actions" style="margin-top:12px"><button class="btn primary">Salvar</button><button type="button" class="btn" id="test">Enviar teste</button></div>
+      <div id="m"></div><div id="sec"></div>
+      <p class="small muted">Na fila: ${n.pending} · falhando: ${n.failing}${n.last_error ? ' — ' + esc(n.last_error) : ''}</p></form>
+    <div class="card"><h3 style="margin-top:0">Consultas do NetQuasar</h3>
+      <p class="small muted">Assinadas com o mesmo segredo: cabeçalhos <span class="mono">X-NetQuasar-Timestamp</span> (Unix) e <span class="mono">X-NetQuasar-Signature</span> = <span class="mono">sha256=</span>HMAC-SHA256(segredo, timestamp + "." + MÉTODO + " " + caminho?consulta + "." + corpo).</p>
+      <div class="kv" style="grid-template-columns:90px 1fr;word-break:break-all"><div>CPE</div><div class="mono small">GET ${esc(base)}/cpe?pppoe=… | serial=… | mac=…</div>
+        <div>Assinantes</div><div class="mono small">PUT ${esc(base)}/subscribers<br>{"items":[{"pppoe","name","code"}]} (até 5000)</div>
+        <div>Abrir CPE</div><div class="mono small">${esc(n.panel_public_url || location.origin)}/abrir?pppoe=…</div></div></div></div>`;
+  const f = el.querySelector('#f');
+  f.onsubmit = async e => { e.preventDefault();
+    const body = { webhook_url: f.webhook_url.value, panel_url: f.panel_url.value, panel_public_url: f.panel_public_url.value,
+      events: [...f.querySelectorAll('[name=ev]:checked')].map(x => x.value), new_secret: f.new_secret.checked };
+    try { const r = await api('/settings/netquasar', { method: 'PUT', body }); msg(el, '#m', 'Salvo.', true);
+      if (r.secret) el.querySelector('#sec').innerHTML = `<p class="small">Segredo (copie agora para o NetQuasar; não aparece de novo):</p><div class="copy"><input readonly class="mono" value="${esc(r.secret)}"></div>`;
+    } catch (x) { msg(el, '#m', x.message); } };
+  el.querySelector('#test').onclick = async () => { try { const d = await api('/settings/netquasar/test', { method: 'POST' });
+    msg(el, '#m', d.error ? 'Falhou: ' + d.error : `Entregue (HTTP ${d.status}, ${d.ms} ms).`, !d.error); } catch (x) { msg(el, '#m', x.message); } };
+}

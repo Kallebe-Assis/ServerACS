@@ -31,6 +31,7 @@ const (
 	KeyACSPublicURL     = "acs_public_url"
 	KeyConnReqEnabled   = "conn_req_enabled"
 	KeySetupDone        = "setup_done"
+	KeyDiskGuard        = "disk_guard" // "1" = histórico de métricas pausado por falta de disco
 	DefaultSignalCrit   = -27.0
 	DefaultSignalWarn   = -25.0
 	DefaultConnReqUserP = "qacs-"

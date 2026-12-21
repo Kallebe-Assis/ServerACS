@@ -7,20 +7,24 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"log"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Kallebe-Assis/ServerACS/internal/cwmp"
 	"github.com/Kallebe-Assis/ServerACS/internal/drivers"
 	"github.com/Kallebe-Assis/ServerACS/internal/model"
+	"github.com/Kallebe-Assis/ServerACS/internal/nqint"
 	"github.com/Kallebe-Assis/ServerACS/internal/queue"
 	"github.com/Kallebe-Assis/ServerACS/internal/store"
 )
 
-// RetentionDays: histórico completo de métricas, eventos, hosts e auditoria (roteiro D24/D32).
+// RetentionDays: prazo padrão (dias) do histórico; o provedor ajusta em Configurações → Retenção (7 a 90).
 const RetentionDays = 30
 
 // W é o worker.
@@ -29,6 +33,12 @@ type W struct {
 	St      *store.Store
 	Drivers *drivers.Registry
 	N       int
+	// DiskPath: onde medir o disco para a guarda (padrão "/"); DiskUsage substitui a medida (testes).
+	DiskPath  string
+	DiskUsage func() (float64, error)
+
+	guard   atomic.Bool // guarda de disco ligada: não grava histórico de métricas
+	lastDeg time.Time   // última avaliação da degradação de sinal
 }
 
 // Run consome a fila com N goroutines e roda a manutenção até ctx acabar.
@@ -42,30 +52,51 @@ func (w *W) Run(ctx context.Context) error {
 	if n < 1 {
 		n = 1
 	}
-	for i := 0; i < n; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			w.consume(ctx, fmt.Sprintf("%s-%d", host, i), i == 0)
-		}(i)
-	}
+	wg.Add(1)
+	go func() { defer wg.Done(); w.consume(ctx, host+"-"+strconv.Itoa(os.Getpid()), n) }()
 	wg.Add(1)
 	go func() { defer wg.Done(); w.maintenance(ctx) }()
 	wg.Wait()
 	return nil
 }
 
-func (w *W) consume(ctx context.Context, consumer string, reclaimer bool) {
+// consume lê a fila num só leitor e distribui as mensagens em n pistas pela CPE (OUI+serial): as mensagens de uma
+// mesma sessão (inform → coleta → gravação) são processadas na ordem em que chegaram, e CPEs diferentes em
+// paralelo. Sem isso, a gravação das credenciais de uma CPE nova podia rodar antes do inform que cria a CPE e se
+// perder (achado no teste de carga com o qacs-sim).
+func (w *W) consume(ctx context.Context, consumer string, n int) {
+	type job struct {
+		m    queue.Msg
+		done chan bool // true = pode confirmar (ack)
+	}
+	lanes := make([]chan job, n)
+	var lw sync.WaitGroup
+	for i := range lanes {
+		lanes[i] = make(chan job, 64)
+		lw.Add(1)
+		go func(ch chan job) {
+			defer lw.Done()
+			for j := range ch {
+				j.done <- w.process(ctx, j.m)
+			}
+		}(lanes[i])
+	}
+	defer func() {
+		for _, ch := range lanes {
+			close(ch)
+		}
+		lw.Wait()
+	}()
 	lastReclaim := time.Time{}
 	for ctx.Err() == nil {
 		var msgs []queue.Msg
 		var err error
-		if reclaimer && time.Since(lastReclaim) > time.Minute {
+		if time.Since(lastReclaim) > time.Minute {
 			lastReclaim = time.Now()
 			msgs, err = w.Q.Reclaim(ctx, consumer, 2*time.Minute)
 		}
 		if len(msgs) == 0 && err == nil {
-			msgs, err = w.Q.Read(ctx, consumer, 50, 5*time.Second)
+			msgs, err = w.Q.Read(ctx, consumer, int64(50*n), 5*time.Second)
 		}
 		if err != nil {
 			if ctx.Err() == nil {
@@ -74,25 +105,50 @@ func (w *W) consume(ctx context.Context, consumer string, reclaimer bool) {
 			}
 			continue
 		}
+		jobs := make([]job, len(msgs))
+		for i, m := range msgs {
+			jobs[i] = job{m: m, done: make(chan bool, 1)}
+			lanes[laneOf(m.Data, n)] <- jobs[i]
+		}
 		var ack []string
-		for _, m := range msgs {
-			if err := w.Handle(ctx, m.Type, m.Data); err != nil {
-				pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-				dbOK := w.St.DB.Ping(pctx) == nil
-				cancel()
-				if !dbOK {
-					log.Printf("worker: banco indisponível, a mensagem fica na fila: %v", err)
-					time.Sleep(3 * time.Second)
-					break
-				}
-				log.Printf("worker: mensagem %s descartada: %v", m.Type, err)
+		for _, j := range jobs {
+			if <-j.done {
+				ack = append(ack, j.m.ID)
 			}
-			ack = append(ack, m.ID)
 		}
 		if err := w.Q.Ack(ctx, ack...); err != nil && ctx.Err() == nil {
 			log.Printf("worker: ack: %v", err)
 		}
 	}
+}
+
+// laneOf escolhe a pista pela CPE da mensagem.
+func laneOf(data []byte, n int) int {
+	var k struct {
+		Dev cwmp.DeviceID `json:"dev"`
+	}
+	_ = json.Unmarshal(data, &k)
+	h := fnv.New32a()
+	h.Write([]byte(k.Dev.OUI + "\x00" + k.Dev.SerialNumber))
+	return int(h.Sum32() % uint32(n))
+}
+
+// process trata uma mensagem; false = banco fora, a mensagem fica na fila (volta pelo Reclaim).
+func (w *W) process(ctx context.Context, m queue.Msg) bool {
+	err := w.Handle(ctx, m.Type, m.Data)
+	if err == nil {
+		return true
+	}
+	pctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	dbOK := w.St.DB.Ping(pctx) == nil
+	cancel()
+	if !dbOK {
+		log.Printf("worker: banco indisponível, a mensagem fica na fila: %v", err)
+		time.Sleep(3 * time.Second)
+		return false
+	}
+	log.Printf("worker: mensagem %s descartada: %v", m.Type, err)
+	return true
 }
 
 // Handle processa uma mensagem (exportado para os testes).
@@ -201,13 +257,7 @@ func (w *W) inform(ctx context.Context, m *model.Inform) error {
 }
 
 // PPPoEBase: login em minúsculas sem @domínio (chave do assinante).
-func PPPoEBase(u string) string {
-	u = strings.ToLower(strings.TrimSpace(u))
-	if i := strings.IndexByte(u, '@'); i > 0 {
-		u = u[:i]
-	}
-	return u
-}
+func PPPoEBase(u string) string { return store.PPPoEBase(u) }
 
 func f32(r *drivers.Result, k string) *float64 {
 	if v, ok := r.Float(k); ok {
@@ -304,24 +354,9 @@ func (w *W) collect(ctx context.Context, m *model.Collect) error {
 			_, _ = w.St.DB.Exec(ctx, `UPDATE cpes SET subscriber_id=$2, link_source='pppoe_auto' WHERE id=$1`, id, subID)
 		}
 	}
-	// histórico (todas as leituras, 30 dias)
-	var pppUp *bool
-	if s := res.Str("pppoe_status"); s != "" {
-		b := strings.EqualFold(s, "Connected") || strings.EqualFold(s, "Up")
-		pppUp = &b
-	}
-	nHosts := len(res.Hosts)
-	_, err = w.St.DB.Exec(ctx, `INSERT INTO cpe_metrics(cpe_id, ts, rx_power, tx_power, temperature, uptime_s, pppoe_up,
-			wifi_clients_24, wifi_clients_5, hosts_total, cpu_pct, mem_pct, wan_rx_bytes, wan_tx_bytes)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
-		id, m.TS, rx, f32(res, "tx_power"), f32(res, "temperature"), i64(res, "uptime_s"), pppUp,
-		nilIfNoWiFi(res, c24), nilIfNoWiFi(res, c5), nilIfNoHosts(d, nHosts, active), f32(res, "cpu_pct"), f32(res, "mem_pct"),
-		i64(res, "wan_rx_bytes"), i64(res, "wan_tx_bytes"))
-	if err != nil {
-		if strings.Contains(err.Error(), "no partition") {
-			_, _ = w.St.DB.Exec(ctx, `SELECT qacs_metrics_partitions($1)`, RetentionDays)
-		}
-		log.Printf("worker: métrica de %s não gravada: %v", m.Dev.SerialNumber, err)
+	// histórico (todas as leituras, 30 dias); pausado pela guarda de disco (o estado atual continua)
+	if !w.guard.Load() {
+		w.saveMetric(ctx, id, m, d, res, c24, c5, active)
 	}
 	// hosts
 	if d.Hosts != nil {
@@ -340,6 +375,28 @@ func (w *W) collect(ctx context.Context, m *model.Collect) error {
 	return nil
 }
 
+func (w *W) saveMetric(ctx context.Context, id string, m *model.Collect, d *drivers.Driver, res *drivers.Result, c24, c5, active int) {
+	rx := f32(res, "rx_power")
+	var pppUp *bool
+	if s := res.Str("pppoe_status"); s != "" {
+		b := strings.EqualFold(s, "Connected") || strings.EqualFold(s, "Up")
+		pppUp = &b
+	}
+	nHosts := len(res.Hosts)
+	_, err := w.St.DB.Exec(ctx, `INSERT INTO cpe_metrics(cpe_id, ts, rx_power, tx_power, temperature, uptime_s, pppoe_up,
+			wifi_clients_24, wifi_clients_5, hosts_total, cpu_pct, mem_pct, wan_rx_bytes, wan_tx_bytes)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+		id, m.TS, rx, f32(res, "tx_power"), f32(res, "temperature"), i64(res, "uptime_s"), pppUp,
+		nilIfNoWiFi(res, c24), nilIfNoWiFi(res, c5), nilIfNoHosts(d, nHosts, active), f32(res, "cpu_pct"), f32(res, "mem_pct"),
+		i64(res, "wan_rx_bytes"), i64(res, "wan_tx_bytes"))
+	if err != nil {
+		if strings.Contains(err.Error(), "no partition") {
+			_, _ = w.St.DB.Exec(ctx, `SELECT qacs_metrics_partitions($1)`, w.St.Retention(ctx, store.KeyRetMetrics))
+		}
+		log.Printf("worker: métrica de %s não gravada: %v", m.Dev.SerialNumber, err)
+	}
+}
+
 func nilIfNoWiFi(r *drivers.Result, n int) *int {
 	if len(r.WiFi) == 0 {
 		return nil
@@ -356,6 +413,9 @@ func nilIfNoHosts(d *drivers.Driver, total, active int) *int {
 }
 
 func (w *W) settings(ctx context.Context, m *model.Settings) error {
+	// a CPE pode ainda não existir se esta mensagem chegou antes do inform (outro processo worker): cria o mínimo
+	_, _ = w.St.DB.Exec(ctx, `INSERT INTO cpes(oui, serial_number, manufacturer, product_class) VALUES($1,$2,$3,$4)
+		ON CONFLICT (oui, serial_number) DO NOTHING`, m.Dev.OUI, m.Dev.SerialNumber, m.Dev.Manufacturer, m.Dev.ProductClass)
 	_, err := w.St.DB.Exec(ctx, `UPDATE cpes SET
 			interval_state = COALESCE(NULLIF($3,''), interval_state),
 			desired_interval_s = CASE WHEN $4 > 0 THEN $4 ELSE desired_interval_s END,
@@ -428,9 +488,16 @@ func (w *W) minutely(ctx context.Context) {
 			w.event(ctx, id, "offline", nil)
 		}
 	}
+	w.DiskGuard(ctx)
 	_, _ = w.St.DB.Exec(ctx, `UPDATE cpe_tasks SET status='expired', finished_at=now(),
 		error_code = CASE WHEN status='running' THEN 'no_result' ELSE 'cpe_did_not_connect' END
 		WHERE status IN ('queued','running') AND expires_at <= now()`)
+	deg := time.Since(w.lastDeg) >= 15*time.Minute
+	if deg {
+		w.lastDeg = time.Now()
+	}
+	w.Alerts(ctx, deg)
+	(&nqint.Notifier{St: w.St}).Run(ctx) // alertas abertos/fechados → webhook do NetQuasar
 }
 
 // Daily cria as partições e apaga o que passou de 30 dias (roda de hora em hora; só um worker por vez).
@@ -445,12 +512,16 @@ func (w *W) Daily(ctx context.Context) {
 		return
 	}
 	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, maintLock) //nolint:errcheck
+	// prazos da tela Configurações → Retenção (7 a 90 dias; padrão 30)
+	met, ev, hosts, aud := w.St.Retention(ctx, store.KeyRetMetrics), w.St.Retention(ctx, store.KeyRetEvents),
+		w.St.Retention(ctx, store.KeyRetHosts), w.St.Retention(ctx, store.KeyRetAudit)
 	steps := []string{
-		fmt.Sprintf(`SELECT qacs_metrics_partitions(%d)`, RetentionDays),
-		fmt.Sprintf(`DELETE FROM cpe_events WHERE ts < now() - interval '%d days'`, RetentionDays),
-		fmt.Sprintf(`DELETE FROM audit_logs WHERE created_at < now() - interval '%d days'`, RetentionDays),
-		fmt.Sprintf(`DELETE FROM cpe_hosts WHERE last_seen_at < now() - interval '%d days'`, RetentionDays),
-		fmt.Sprintf(`DELETE FROM cpe_tasks WHERE created_at < now() - interval '%d days'`, RetentionDays),
+		fmt.Sprintf(`SELECT qacs_metrics_partitions(%d)`, met),
+		fmt.Sprintf(`DELETE FROM cpe_events WHERE ts < now() - interval '%d days'`, ev),
+		fmt.Sprintf(`DELETE FROM audit_logs WHERE created_at < now() - interval '%d days'`, aud),
+		fmt.Sprintf(`DELETE FROM cpe_hosts WHERE last_seen_at < now() - interval '%d days'`, hosts),
+		fmt.Sprintf(`DELETE FROM cpe_tasks WHERE created_at < now() - interval '%d days'`, ev),
+		fmt.Sprintf(`DELETE FROM alerts WHERE status = 'closed' AND closed_at < now() - interval '%d days'`, ev),
 		`DELETE FROM sessions WHERE expires_at < now()`,
 	}
 	for _, q := range steps {

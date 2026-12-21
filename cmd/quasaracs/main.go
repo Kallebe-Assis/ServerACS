@@ -4,6 +4,8 @@
 //	quasaracs migrate             aplica as migrações e sai
 //	quasaracs reset-password EMAIL   gera uma senha nova para o usuário (mostra uma vez)
 //	quasaracs healthcheck         usado pelo Docker (HEALTHCHECK) e pelo instalador
+//	quasaracs backup-upload NOME   envia para o S3 o backup lido da entrada (o comando quasaracs do servidor chama)
+//	quasaracs backup-pgdump-args  argumentos extras do pg_dump (sem histórico de métricas, se configurado)
 //	quasaracs version
 package main
 
@@ -12,6 +14,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -24,8 +27,10 @@ import (
 	"github.com/Kallebe-Assis/ServerACS/internal/acs"
 	"github.com/Kallebe-Assis/ServerACS/internal/api"
 	"github.com/Kallebe-Assis/ServerACS/internal/buildinfo"
+	"github.com/Kallebe-Assis/ServerACS/internal/cfgbackup"
 	"github.com/Kallebe-Assis/ServerACS/internal/config"
 	"github.com/Kallebe-Assis/ServerACS/internal/db"
+	"github.com/Kallebe-Assis/ServerACS/internal/dbbackup"
 	"github.com/Kallebe-Assis/ServerACS/internal/drivers"
 	"github.com/Kallebe-Assis/ServerACS/internal/license"
 	"github.com/Kallebe-Assis/ServerACS/internal/queue"
@@ -55,10 +60,18 @@ func main() {
 		} else {
 			err = resetPassword(os.Args[2])
 		}
+	case "backup-upload":
+		if len(os.Args) < 3 {
+			err = errors.New("uso: quasaracs backup-upload NOME < arquivo")
+		} else {
+			err = backupUpload(os.Args[2])
+		}
+	case "backup-pgdump-args":
+		err = backupPgDumpArgs()
 	case "serve":
 		err = serve()
 	default:
-		err = fmt.Errorf("comando desconhecido %q (use serve, migrate, reset-password, healthcheck, version)", cmd)
+		err = fmt.Errorf("comando desconhecido %q (use serve, migrate, reset-password, backup-upload, backup-pgdump-args, healthcheck, version)", cmd)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "erro:", err)
@@ -185,6 +198,7 @@ func serve() error {
 		return err
 	}
 	go st.WatchDrivers(ctx, reg)
+	go st.WatchNetworks(ctx, cfg)
 
 	var wg sync.WaitGroup
 	var servers []*http.Server
@@ -206,7 +220,10 @@ func serve() error {
 			a.OnACSChange = cw.InvalidateAuth
 		}
 		lic.SetMetrics(a.Metrics)
+		a.Backup = cfgbackup.NewRunner(st, lic, buildinfo.Version, cfg.DataDir)
+		lic.SetConfigBackup(func() any { return a.Backup.State() }, a.Backup.Request)
 		lic.Start(ctx)
+		go a.Backup.Run(ctx)
 		servers = append(servers, &http.Server{Addr: cfg.PanelAddr, Handler: a.Handler(), ReadHeaderTimeout: 15 * time.Second,
 			ReadTimeout: 60 * time.Second, WriteTimeout: 120 * time.Second, IdleTimeout: 120 * time.Second})
 	}
@@ -250,4 +267,43 @@ func serve() error {
 	wg.Wait()
 	log.Printf("encerrado")
 	return err
+}
+
+func cliStore() (*store.Store, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return nil, err
+	}
+	return openStore(context.Background(), cfg, 2)
+}
+
+func backupUpload(name string) error {
+	st, err := cliStore()
+	if err != nil {
+		return err
+	}
+	defer st.DB.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Hour)
+	defer cancel()
+	last, err := dbbackup.Upload(ctx, st, name, os.Stdin)
+	if errors.Is(err, dbbackup.ErrDisabled) {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		fmt.Println("Envio para S3 desligado (Configurações → Backup): só o backup local foi feito.")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Enviado para o S3: %s (%d bytes); antigos apagados: %d\n", last.Key, last.Size, last.Pruned)
+	return nil
+}
+
+func backupPgDumpArgs() error {
+	st, err := cliStore()
+	if err != nil {
+		return err
+	}
+	defer st.DB.Close()
+	fmt.Println(dbbackup.PgDumpArgs(context.Background(), st))
+	return nil
 }

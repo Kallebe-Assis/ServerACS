@@ -1,3 +1,5 @@
+//go:build !windows
+
 // Package system lê informações do host (disco, memória) para a tela Sistema e o check-in da Central.
 package system
 

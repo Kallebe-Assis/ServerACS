@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 // Config de um processo do QuasarACS. O mesmo binário roda três papéis (QACS_ROLE): cwmp, api e worker
@@ -30,6 +31,9 @@ type Config struct {
 	DataKey        string // QACS_DATA_KEY (≥ 32): cifra das senhas de CPE no banco
 	Workers        int    // QACS_WORKERS: goroutines consumidoras no papel worker (padrão 4)
 	Tier           int    // QACS_TIER: CPEs previstas (escolhe limites; padrão 2000)
+	MaxSessions    int    // QACS_CWMP_MAX_SESSIONS: pedidos simultâneos na porta CWMP (padrão pela faixa)
+
+	nets atomic.Pointer[[]netip.Prefix] // redes das CPEs vindas do painel (Configurações)
 }
 
 func env(k, def string) string {
@@ -86,11 +90,15 @@ func Load() (*Config, error) {
 		DataKey:       env("QACS_DATA_KEY", ""),
 		Workers:       envInt("QACS_WORKERS", 4),
 		Tier:          envInt("QACS_TIER", 2000),
+		MaxSessions:   envInt("QACS_CWMP_MAX_SESSIONS", 0),
 	}
 	switch c.Role {
 	case "all", "cwmp", "api", "worker":
 	default:
 		return nil, fmt.Errorf("QACS_ROLE inválido %q (use all, cwmp, api ou worker)", c.Role)
+	}
+	if c.MaxSessions <= 0 {
+		c.MaxSessions = DefaultMaxSessions(c.Tier)
 	}
 	if c.DatabaseURL == "" {
 		return nil, fmt.Errorf("QACS_DATABASE_URL não definido")
@@ -116,3 +124,28 @@ func Load() (*Config, error) {
 
 // Runs diz se este processo executa o papel pedido.
 func (c *Config) Runs(role string) bool { return c.Role == "all" || c.Role == role }
+
+// Networks: redes das CPEs em vigor (as do painel, em Configurações, ou QACS_CPE_NETWORKS se não houver).
+func (c *Config) Networks() []netip.Prefix {
+	if p := c.nets.Load(); p != nil && len(*p) > 0 {
+		return *p
+	}
+	return c.CPENetworks
+}
+
+// SetNetworks troca as redes em vigor (lista vazia volta para QACS_CPE_NETWORKS).
+func (c *Config) SetNetworks(n []netip.Prefix) { c.nets.Store(&n) }
+
+// DefaultMaxSessions: pedidos simultâneos na porta CWMP por processo, pela faixa (acima disso, 503 + Retry-After).
+func DefaultMaxSessions(tier int) int {
+	switch {
+	case tier <= 2000:
+		return 300
+	case tier <= 10000:
+		return 800
+	case tier <= 25000:
+		return 1500
+	default:
+		return 2000
+	}
+}

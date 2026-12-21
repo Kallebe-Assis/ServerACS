@@ -76,6 +76,8 @@ type Payload struct {
 	IssuedAt     int64  `json:"issued_at"`
 	ValidUntil   int64  `json:"valid_until"`
 	CheckEvery   int    `json:"check_every"`
+	// ConfigBackupRequested: a Central quer o backup de configuração agora (agendado ou «Fazer backup agora»).
+	ConfigBackupRequested bool `json:"config_backup_requested,omitempty"`
 }
 
 type signed struct {
@@ -106,6 +108,8 @@ type MetricsFunc func(ctx context.Context) map[string]any
 type Manager struct {
 	dataDir, version string
 	metrics          MetricsFunc
+	backupState      func() any
+	onBackupReq      func()
 	key, keyID, url  string
 	pub              ed25519.PublicKey
 	enabled          bool
@@ -224,6 +228,9 @@ func (m *Manager) CheckNow(ctx context.Context) {
 	}
 	m.lastErr = ""
 	m.lastOK = m.lastCheck
+	if p.ConfigBackupRequested && m.onBackupReq != nil {
+		go m.onBackupReq()
+	}
 	prev := m.cur != nil && m.cur.Status == "active"
 	m.cur = p
 	if p.Status != "active" {
@@ -247,6 +254,9 @@ func (m *Manager) check(ctx context.Context) (*Payload, error) {
 			req["metrics"] = mt
 		}
 		cancel()
+	}
+	if m.backupState != nil {
+		req["config_backup"] = m.backupState()
 	}
 	body, _ := json.Marshal(req)
 	nb := make([]byte, 16)
@@ -457,3 +467,14 @@ func diskUsage(path string) (int64, int64) {
 	}
 	return int64(t), int64(f)
 }
+
+// SetConfigBackup liga o backup de configuração ao check-in: state vai em "config_backup" e requested é chamado
+// quando a Central pede um envio.
+func (m *Manager) SetConfigBackup(state func() any, requested func()) {
+	if m != nil {
+		m.backupState, m.onBackupReq = state, requested
+	}
+}
+
+// Ready: licença configurada (chave, endereço e chave pública da Central), então dá para falar com a Central.
+func (m *Manager) Ready() bool { return m != nil && m.enabled && m.fatal == "" }

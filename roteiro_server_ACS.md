@@ -808,25 +808,67 @@ Servidor no ar → **1 CPE de teste** → um pequeno grupo (ex.: ~50 CPEs) por 7
 | 2. Licença | Check-in §12 + métricas, gate 403, tela "Acesso bloqueado", card Sistema |
 | 3. Núcleo CWMP | `cwmp` (SOAP, Digest, sessão, Redis), `worker` (stream de Informs, gravação em lote), Connection Request, trava por CPE |
 | 4. Drivers e bancada | Driver genérico TR-098/TR-181, biblioteca ampla por família (§14.4), importação/exportação de pacotes, "Sugerir driver", gravação do intervalo de Inform, testes com XMLs reais |
-| 5. Métricas e histórico | `cpes`, `cpe_metrics` particionada (30 dias), eventos, hosts, alertas, guarda de disco |
+| 5. Métricas e histórico | `cpes`, `cpe_metrics` particionada (30 dias), eventos, hosts, alertas, guarda de disco ✔ |
 | 6. Usuários | Assistente de 1.º acesso, login, 2FA, perfis/permissões, auditoria, `reset-password` |
-| 7. Telas | Dashboard, Inventário, Detalhes (6 abas), Sem vínculo, Alertas, Drivers, Adoção das CPEs, Configurações, Sistema, Auditoria, Modo Campo |
+| 7. Telas | Dashboard, Inventário, Detalhes (6 abas), Sem vínculo, Alertas, Drivers, Adoção das CPEs, Configurações, Sistema, Auditoria, Modo Campo ✔ |
 | 8. Ações leves | Sincronizar agora, Ping, Traceroute, Reiniciar, ação em massa de sync |
-| 9. Backup | Configuração → Central, banco local + B2/S3/R2 |
-| 10. NetQuasar | Endpoint de consulta da CPE, alertas para o NetQuasar, correlação com OLT/PON, nome do assinante |
+| 9. Backup | Configuração → Central, banco local + B2/S3/R2 ✔ |
+| 10. NetQuasar | Endpoint de consulta da CPE, alertas para o NetQuasar, correlação com OLT/PON, nome do assinante (lado do ACS ✔) |
 | 11. Homologação | Testes §20, carga; servidor no ar → 1 CPE de teste → adoção gradual do parque (§2.5) |
 
-**Andamento (17/12/2026, v0.1.0, código em `PROJETOS\ServerACS`, ainda sem commit):**
+**Andamento (17/12/2026, v0.1.0, código em `PROJETOS\ServerACS`, commit 36f9e08):**
 - Etapas 1, 2, 3, 6 feitas; 5 feita sem alertas e sem guarda de disco; 8 feita sem a ação em massa.
 - Etapa 4: drivers genéricos TR-098/TR-181, importação/exportação e gravação do intervalo feitos; **drivers de
   família e "Sugerir driver" ficam para a bancada com CPEs reais** (não foram inventados caminhos de fabricante).
 - Etapa 7: telas em versão simples (Painel, CPEs, Detalhes com 5 abas, Adoção, Drivers, Usuários, Auditoria,
   Sistema, Minha conta, Modo Campo). Falta: Sem vínculo como tela própria, Alertas, Configurações completas.
 - Etapas 9, 10 e 11: não começadas.
+
+**Andamento (21/12/2026, v0.2.0):**
+- Etapa 5 completa: **alertas** (migração `002_alertas.sql`, tabelas `alert_rules` e `alerts`) e **guarda de disco**.
+  Regras editáveis: sinal crítico (limite de baixo da Adoção + saturação acima de −8 dBm), degradação de sinal
+  (queda ≥ 3 dB comparando a última hora com a mesma hora 24 h antes, a cada 15 min), CPE reiniciando (≥ 3 boots
+  em 60 min), queda em massa (≥ 30 CPEs offline na janela → **um** alerta agrupado) e temperatura alta (> 70 °C).
+  Cada alerta abre quando a condição aparece e **fecha sozinho** quando some (com folga; sinal e temperatura não
+  fecham enquanto a CPE está offline). "Reconhecer" só registra quem viu. Avaliação a cada minuto, um worker por
+  vez (trava no banco); alertas fechados apagados depois de 30 dias.
+  Guarda de disco: acima de 85 % de uso o worker para de gravar `cpe_metrics` (o estado atual continua), abre o
+  alerta `disk_guard` e mostra aviso no topo do painel; abaixo de 80 % volta sozinho.
+- Diferenças em relação ao §10.4: **PPPoE instável fica de fora** (com informe a cada 5–15 min não dá para contar
+  5 quedas em 1 h; precisa de notificação de mudança de valor — `SetParameterAttributes` —, fica para depois da
+  bancada). Janela padrão da queda em massa é **10 min** (não 5): a marcação de offline se espalha pelo intervalo de
+  informe das CPEs. Correlação com OLT/PON depende do NetQuasar (etapa 10).
+- Etapa 7: telas **Alertas** (abertos/fechados, filtro, reconhecer, regras) e **Sem vínculo** (vincular na linha);
+  alertas no Painel e contador no menu.
+- Etapa 8 completa: **Sincronizar a lista** em CPEs (mesmo filtro da busca, máx. 500, deduplicado; Connection
+  Request em segundo plano, 5 ao mesmo tempo, ~10/s).
+- Check-in da Central ganhou `cpes_unlinked`, `alerts_open` e `disk_guard`.
+- O binário agora compila também no Windows (leitura de disco separada por sistema), para testar no PC.
+- Testado no PC (Docker com PostgreSQL 16 e Redis 7): testes antigos + novos de alertas, guarda de disco, API de
+  alertas e sincronização em massa; painel aberto no navegador com 40 CPEs fictícias.
 - Testado na nuvem: testes de unidade + CPE simulada de ponta a ponta (Digest, coleta, gravações, recusa
   parcial, reboot, offline) com PostgreSQL 16 e Redis; painel (assistente, login, permissões, CSRF); binário com
   licença obrigatória sem chave → painel bloqueado e porta CWMP respondendo. A imagem Docker e o instalador
   ainda não rodaram numa VM de verdade.
+- **Itens 6–9 da lista de pendências (21/12/2026, v0.2.0):**
+  - Etapa 7 completa: tela **Configurações** com abas Rede (redes das CPEs editáveis e aplicadas em até 30 s sem
+    reiniciar; IPs que podem abrir o painel, com trava contra se trancar; HTTPS só leitura), Retenção (7–90 dias por
+    tipo, aplicada na limpeza), Backup e NetQuasar.
+  - Etapa 9 completa: backup de configuração cifrado para a Central (contrato §12.4.1 da Central, igual ao do
+    QuasarLogs; diário + quando a Central pede; `config_backup` no check-in), baixar/importar arquivo (sem apagar
+    nada); banco no S3 por SigV4 próprio, sem biblioteca (envio no `quasaracs backup diario`, 30 dias, opção sem
+    histórico de métricas). Testado com Central falsa e com S3 real local (SeaweedFS); assinatura conferida com o
+    exemplo oficial da AWS.
+  - Etapa 10, lado do ACS: webhook de alertas assinado como o de equipamentos do NetQuasar (com as CPEs da queda em
+    massa para cruzar com OLT/PON), consulta assinada da CPE, envio de nomes de assinantes pelo NetQuasar, link
+    `/abrir?pppoe=`. Decisão: o ACS **não chama API do NetQuasar**; quem tem OLT/PON e o cadastro é o NetQuasar, que
+    cruza e manda os nomes. Falta o lado do NetQuasar (§22).
+  - Etapa 11 (parte de carga): simulador `cmd/qacs-sim` e gerador de histórico `cmd/qacs-seedhist`; resultados no
+    README §18 (20 mil CPEs em regime a 300 s: p95 65 ms, sem fila; 30 dias × 20 mil CPEs: 8,2 GB, histórico de
+    30 dias de uma CPE p95 23 ms). Limite de pedidos simultâneos na porta CWMP com 503 + `Retry-After` 30–300 s
+    (§18.2). O teste achou um defeito real, corrigido: mensagens da mesma CPE fora de ordem no worker faziam ~9% das
+    CPEs novas perderem as credenciais de Connection Request; agora o worker processa em pistas por CPE.
+  - Falta: repetir a carga na VM Linux com 50 mil CPEs (no Windows a fila de conexões do sistema limita o teste).
 
 ### Fase 2 — Gestão
 Presets e ZTP, Wi-Fi pelo painel, troca de aparelho, auto-cura, ERP (HubSoft → IXC), WhatsApp com QR Code, firmware OTA, escrita na árvore (SuperAdmin), WireGuard/VPS.
@@ -839,11 +881,11 @@ Presets e ZTP, Wi-Fi pelo painel, troca de aparelho, auto-cura, ERP (HubSoft →
 |---|---|---|---|
 | Central | **D-06:** enviar token de leitura do registro (`NQ_REG_TOKEN`) a projetos com imagem privada | Instalar a imagem privada do QuasarACS (§6.4) | **Feito 17/12** (sem commit): campo *Imagem Docker privada* no projeto (imagem, usuário, token cifrado; sem token usa o token do GitHub do projeto) e `image` no `nq-project.json`; a Central manda `NQ_IMAGE`, `NQ_IMAGE_TAG`, `NQ_REG_HOST/USER/TOKEN` em instalar/atualizar (migration 037) |
 | Central | Aceitar e guardar `metrics` do check-in de projetos; cartão no servidor; aviso de faixa de CPEs no plano | D13 | **Feito** o guardar (≤ 8 KB) e o card «Contato dos projetos» no servidor; o aviso de faixa no plano fica para quando a regra de plano for decidida |
-| Central | Aceitar `/agent/v1/config-backup` de projetos (hoje é do NetQuasar), separado por projeto | D14 | a fazer |
+| Central | Aceitar `/agent/v1/config-backup` de projetos (hoje é do NetQuasar), separado por projeto | D14 | **Já existe na Central** (conferido no código em 21/12: `config_backups.go` aceita servidor de projeto, espera `quasaracs_configuration`; `config_backup_requested` no check-in). O QuasarACS envia desde 21/12 |
 | Central | Campo "CPEs previstas" no cadastro do servidor/projeto → `NQ_TIER` ao instalador | Faixa de tamanho (§5.1) | a fazer; por enquanto o instalador escolhe a faixa pela memória da VM ou por `QACS_TIER` no `.env` |
 | Central | (Depois) Plano com limite de CPEs | Venda por faixa; por enquanto liberado (D33) | depois |
 | NetQuasar | Tela da ONU/PPPoE: bloco "QuasarACS" (dados da CPE + Abrir no ACS) | §17.2 | a fazer |
-| NetQuasar | Receber alertas do ACS e expor status de OLT/PON e nome por login PPPoE | §17.2 | a fazer |
+| NetQuasar | Receber alertas do ACS e expor status de OLT/PON e nome por login PPPoE | §17.2 | **Lado do ACS feito 21/12** (contrato no README §5.9.1): webhook `acs.alert.opened/closed` assinado como o de equipamentos, com a lista de CPEs da queda em massa (PPPoE, serial, IP) para o NetQuasar cruzar com OLT/PON; consulta `GET …/integrations/netquasar/cpe`; o nome do assinante vem do NetQuasar por `PUT …/subscribers` (o ACS não depende de API do NetQuasar). **No NetQuasar, a fazer:** receber o webhook, enviar os assinantes, mostrar o bloco da CPE e o link `/abrir?pppoe=` |
 
 ---
 

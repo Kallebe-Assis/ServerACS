@@ -17,6 +17,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/Kallebe-Assis/ServerACS/internal/buildinfo"
+	"github.com/Kallebe-Assis/ServerACS/internal/cfgbackup"
 	"github.com/Kallebe-Assis/ServerACS/internal/config"
 	"github.com/Kallebe-Assis/ServerACS/internal/db"
 	"github.com/Kallebe-Assis/ServerACS/internal/drivers"
@@ -39,6 +40,10 @@ type Server struct {
 	OnACSChange func()
 
 	loginLim limiter
+	allow    panelAllow
+	nqLim    limiter
+	// Backup: backup de configuração para a Central (papel api); nil nos testes que não usam.
+	Backup *cfgbackup.Runner
 }
 
 type ctxKey int
@@ -92,12 +97,16 @@ func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
 	r.Use(securityHeaders)
+	r.Use(s.panelGate)
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/health", s.health)
 		r.Get("/setup/status", s.setupStatus)
 		r.Get("/license/status", s.licenseStatus)
 		r.Group(func(r chi.Router) {
 			r.Use(s.licenseGate)
+			// NetQuasar: assinatura HMAC no lugar da sessão (netquasar.go)
+			r.Get("/integrations/netquasar/cpe", s.nqCPE)
+			r.Put("/integrations/netquasar/subscribers", s.nqSubscribers)
 			r.Post("/setup", s.setup)
 			r.Post("/auth/login", s.login)
 			r.Post("/auth/logout", s.logout)
@@ -112,16 +121,24 @@ func (s *Server) Handler() http.Handler {
 
 				r.With(s.perm("cpes.view")).Get("/dashboard", s.dashboard)
 				r.With(s.perm("cpes.view")).Get("/cpes", s.listCPEs)
+				r.With(s.perm("cpes.view")).Get("/cpes/lookup", s.cpeLookup)
 				r.With(s.perm("cpes.view")).Get("/cpes/{id}", s.getCPE)
 				r.With(s.perm("cpes.view")).Get("/cpes/{id}/metrics", s.cpeMetrics)
 				r.With(s.perm("cpes.view")).Get("/cpes/{id}/events", s.cpeEvents)
 				r.With(s.perm("cpes.view")).Get("/cpes/{id}/hosts", s.cpeHosts)
 				r.With(s.perm("cpes.view")).Get("/cpes/{id}/tasks", s.cpeTasks)
 				r.With(s.perm("cpes.tree")).Get("/cpes/{id}/params", s.cpeParams)
+				r.With(s.perm("cpes.sync")).Post("/cpes/bulk-sync", s.bulkSync)
 				r.With(s.perm("cpes.view")).Post("/cpes/{id}/tasks", s.createTask) // permissão por tipo dentro
 				r.With(s.perm("cpes.link")).Put("/cpes/{id}/link", s.linkCPE)
 				r.With(s.perm("cpes.delete")).Delete("/cpes/{id}", s.deleteCPE)
 				r.With(s.perm("field.use")).Get("/field/search", s.fieldSearch)
+
+				r.With(s.perm("cpes.view")).Get("/alerts", s.listAlerts)
+				r.With(s.perm("cpes.view")).Get("/alerts/summary", s.alertSummary)
+				r.With(s.perm("alerts.manage")).Post("/alerts/{id}/ack", s.ackAlert)
+				r.With(s.perm("cpes.view")).Get("/alert-rules", s.listAlertRules)
+				r.With(s.perm("alerts.manage")).Put("/alert-rules/{type}", s.putAlertRule)
 
 				r.With(s.perm("cpes.view")).Get("/drivers", s.listDrivers)
 				r.With(s.perm("drivers.manage")).Get("/drivers/{slug}/export", s.exportDriver)
@@ -130,6 +147,18 @@ func (s *Server) Handler() http.Handler {
 
 				r.With(s.perm("settings.manage")).Get("/settings/acs", s.getACSSettings)
 				r.With(s.perm("settings.manage")).Put("/settings/acs", s.putACSSettings)
+				r.With(s.perm("settings.manage")).Get("/settings/system", s.getSystemSettings)
+				r.With(s.perm("settings.manage")).Put("/settings/system", s.putSystemSettings)
+				r.With(s.perm("settings.manage")).Get("/backup", s.getBackup)
+				r.With(s.perm("settings.manage")).Put("/backup/s3", s.putBackupS3)
+				r.With(s.perm("settings.manage")).Post("/backup/s3/test", s.testBackupS3)
+				r.With(s.perm("settings.manage")).Get("/backup/s3/list", s.listBackupS3)
+				r.With(s.perm("settings.manage")).Post("/backup/config/send", s.sendConfigBackup)
+				r.With(s.perm("settings.manage")).Get("/backup/config/export", s.exportConfigBackup)
+				r.With(s.perm("settings.manage")).Post("/backup/config/import", s.importConfigBackup)
+				r.With(s.perm("settings.manage")).Get("/settings/netquasar", s.getNetQuasar)
+				r.With(s.perm("settings.manage")).Put("/settings/netquasar", s.putNetQuasar)
+				r.With(s.perm("settings.manage")).Post("/settings/netquasar/test", s.testNetQuasar)
 				r.With(s.perm("users.manage")).Get("/users", s.listUsers)
 				r.With(s.perm("users.manage")).Post("/users", s.createUser)
 				r.With(s.perm("users.manage")).Put("/users/{id}", s.updateUser)
@@ -461,6 +490,12 @@ func (s *Server) Metrics(ctx context.Context) map[string]any {
 		Scan(&total, &online, &critical, &offline); err == nil {
 		m["cpes_total"], m["cpes_online"], m["cpes_critical"], m["cpes_offline"] = total, online+critical, critical, offline
 	}
+	var unlinked, alertsOpen int64
+	if err := s.St.DB.QueryRow(ctx, `SELECT (SELECT count(*) FROM cpes WHERE subscriber_id IS NULL),
+		(SELECT count(*) FROM alerts WHERE status='open')`).Scan(&unlinked, &alertsOpen); err == nil {
+		m["cpes_unlinked"], m["alerts_open"] = unlinked, alertsOpen
+	}
+	m["disk_guard"] = s.St.Get(ctx, store.KeyDiskGuard, "0") == "1"
 	if s.Q != nil {
 		m["informs_per_min"] = s.Q.InformsPerMinute(ctx)
 		m["queue_backlog"] = s.Q.Backlog(ctx)
@@ -478,8 +513,8 @@ func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
 		"role": s.Cfg.Role, "migration": db.LastMigration(ctx, s.St.DB), "metrics": s.Metrics(ctx),
 		"cwmp_addr": s.Cfg.CWMPAddr, "cwmp_tls": s.Cfg.CWMPTLSAddr != "",
 	}
-	nets := make([]string, 0, len(s.Cfg.CPENetworks))
-	for _, p := range s.Cfg.CPENetworks {
+	nets := make([]string, 0, len(s.Cfg.Networks()))
+	for _, p := range s.Cfg.Networks() {
 		nets = append(nets, p.String())
 	}
 	out["cpe_networks"] = nets
@@ -492,4 +527,11 @@ func logErr(where string, err error) {
 	if err != nil {
 		log.Printf("api: %s: %v", where, err)
 	}
+}
+
+func decodeBytes(b []byte, v any) error {
+	if err := json.Unmarshal(b, v); err != nil {
+		return errors.New("JSON inválido")
+	}
+	return nil
 }

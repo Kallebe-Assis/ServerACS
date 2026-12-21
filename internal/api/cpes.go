@@ -46,6 +46,12 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		rows.Close()
 		out["by_manufacturer"] = by
 	}
+	var alerts []byte
+	if s.St.DB.QueryRow(ctx, `SELECT COALESCE(jsonb_agg(to_jsonb(x)), '[]'::jsonb) FROM (
+		SELECT a.id, a.type, a.severity, a.title, a.opened_at, a.cpe_id, c.serial_number FROM alerts a LEFT JOIN cpes c ON c.id=a.cpe_id
+		WHERE a.status='open' ORDER BY a.severity='critical' DESC, a.opened_at DESC LIMIT 8) x`).Scan(&alerts) == nil {
+		out["alerts"] = json.RawMessage(alerts)
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -63,16 +69,12 @@ type cpeRow struct {
 	RemoteIP       *string    `json:"remote_ip"`
 	LastInform     *time.Time `json:"last_inform_at"`
 	Driver         string     `json:"driver_slug"`
+	FirstSeen      time.Time  `json:"first_seen_at"`
 }
 
-func (s *Server) listCPEs(w http.ResponseWriter, r *http.Request) {
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	status := r.URL.Query().Get("status")
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	if page < 1 {
-		page = 1
-	}
-	const per = 50
+// cpeFilter: condição SQL da lista de CPEs (tabela c, assinante sb) pela busca e pela situação. Usada pela lista e
+// pela sincronização em massa (as duas veem as mesmas CPEs).
+func cpeFilter(q, status string) (string, []any) {
 	where := []string{"true"}
 	args := []any{}
 	if q != "" {
@@ -89,12 +91,21 @@ func (s *Server) listCPEs(w http.ResponseWriter, r *http.Request) {
 	case "generic":
 		where = append(where, "c.driver_slug LIKE 'generic-%'")
 	}
-	cond := strings.Join(where, " AND ")
+	return strings.Join(where, " AND "), args
+}
+
+func (s *Server) listCPEs(w http.ResponseWriter, r *http.Request) {
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if page < 1 {
+		page = 1
+	}
+	const per = 50
+	cond, args := cpeFilter(strings.TrimSpace(r.URL.Query().Get("q")), r.URL.Query().Get("status"))
 	var total int64
 	_ = s.St.DB.QueryRow(r.Context(), `SELECT count(*) FROM cpes c LEFT JOIN subscribers sb ON sb.id=c.subscriber_id WHERE `+cond, args...).Scan(&total)
 	args = append(args, per, (page-1)*per)
 	rows, err := s.St.DB.Query(r.Context(), `SELECT c.id::text, c.serial_number, c.oui, c.manufacturer, c.product_class, c.software_version,
-			c.pppoe_username, COALESCE(sb.name,''), c.status, c.rx_power, host(c.remote_ip), c.last_inform_at, c.driver_slug
+			c.pppoe_username, COALESCE(sb.name,''), c.status, c.rx_power, host(c.remote_ip), c.last_inform_at, c.driver_slug, c.first_seen_at
 		FROM cpes c LEFT JOIN subscribers sb ON sb.id=c.subscriber_id WHERE `+cond+`
 		ORDER BY c.last_inform_at DESC NULLS LAST LIMIT $`+strconv.Itoa(len(args)-1)+` OFFSET $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
@@ -107,7 +118,7 @@ func (s *Server) listCPEs(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var c cpeRow
 		if err := rows.Scan(&c.ID, &c.Serial, &c.OUI, &c.Manufacturer, &c.ProductClass, &c.Software, &c.PPPoE, &c.SubscriberName,
-			&c.Status, &c.RxPower, &c.RemoteIP, &c.LastInform, &c.Driver); err == nil {
+			&c.Status, &c.RxPower, &c.RemoteIP, &c.LastInform, &c.Driver, &c.FirstSeen); err == nil {
 			list = append(list, c)
 		}
 	}
@@ -310,7 +321,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := acs.ConnectionRequest(cctx, crURL, crUser, pass, s.Cfg.CPENetworks); err != nil {
+	if err := acs.ConnectionRequest(cctx, crURL, crUser, pass, s.Cfg.Networks()); err != nil {
 		log.Printf("api: Connection Request %s: %v", id, err)
 		resp["connection_request"] = "failed"
 		resp["message"] = "A CPE não atendeu o pedido de conexão agora (" + err.Error() + "). A ação roda no próximo informe."
