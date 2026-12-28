@@ -70,11 +70,12 @@ type cpeRow struct {
 	LastInform     *time.Time `json:"last_inform_at"`
 	Driver         string     `json:"driver_slug"`
 	FirstSeen      time.Time  `json:"first_seen_at"`
+	Favorite       bool       `json:"favorite"`
 }
 
 // cpeFilter: condição SQL da lista de CPEs (tabela c, assinante sb) pela busca e pela situação. Usada pela lista e
 // pela sincronização em massa (as duas veem as mesmas CPEs).
-func cpeFilter(q, status string) (string, []any) {
+func cpeFilter(q, status string, userID int64) (string, []any) {
 	where := []string{"true"}
 	args := []any{}
 	if q != "" {
@@ -88,6 +89,9 @@ func cpeFilter(q, status string) (string, []any) {
 		where = append(where, "c.status = $"+strconv.Itoa(len(args)))
 	case "unlinked":
 		where = append(where, "c.subscriber_id IS NULL")
+	case "favorite":
+		args = append(args, userID)
+		where = append(where, "EXISTS (SELECT 1 FROM user_favorites f WHERE f.cpe_id=c.id AND f.user_id=$"+strconv.Itoa(len(args))+")")
 	case "generic":
 		where = append(where, "c.driver_slug LIKE 'generic-%'")
 	}
@@ -100,12 +104,13 @@ func (s *Server) listCPEs(w http.ResponseWriter, r *http.Request) {
 		page = 1
 	}
 	const per = 50
-	cond, args := cpeFilter(strings.TrimSpace(r.URL.Query().Get("q")), r.URL.Query().Get("status"))
+	cond, args := cpeFilter(strings.TrimSpace(r.URL.Query().Get("q")), r.URL.Query().Get("status"), userOf(r).ID)
 	var total int64
 	_ = s.St.DB.QueryRow(r.Context(), `SELECT count(*) FROM cpes c LEFT JOIN subscribers sb ON sb.id=c.subscriber_id WHERE `+cond, args...).Scan(&total)
-	args = append(args, per, (page-1)*per)
+	args = append(args, userOf(r).ID, per, (page-1)*per)
 	rows, err := s.St.DB.Query(r.Context(), `SELECT c.id::text, c.serial_number, c.oui, c.manufacturer, c.product_class, c.software_version,
-			c.pppoe_username, COALESCE(sb.name,''), c.status, c.rx_power, host(c.remote_ip), c.last_inform_at, c.driver_slug, c.first_seen_at
+			c.pppoe_username, COALESCE(sb.name,''), c.status, c.rx_power, host(c.remote_ip), c.last_inform_at, c.driver_slug, c.first_seen_at,
+			EXISTS (SELECT 1 FROM user_favorites f WHERE f.cpe_id=c.id AND f.user_id=$`+strconv.Itoa(len(args)-2)+`)
 		FROM cpes c LEFT JOIN subscribers sb ON sb.id=c.subscriber_id WHERE `+cond+`
 		ORDER BY c.last_inform_at DESC NULLS LAST LIMIT $`+strconv.Itoa(len(args)-1)+` OFFSET $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
@@ -118,7 +123,7 @@ func (s *Server) listCPEs(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var c cpeRow
 		if err := rows.Scan(&c.ID, &c.Serial, &c.OUI, &c.Manufacturer, &c.ProductClass, &c.Software, &c.PPPoE, &c.SubscriberName,
-			&c.Status, &c.RxPower, &c.RemoteIP, &c.LastInform, &c.Driver, &c.FirstSeen); err == nil {
+			&c.Status, &c.RxPower, &c.RemoteIP, &c.LastInform, &c.Driver, &c.FirstSeen, &c.Favorite); err == nil {
 			list = append(list, c)
 		}
 	}
@@ -137,8 +142,9 @@ func (s *Server) getCPE(w http.ResponseWriter, r *http.Request) {
 			host(c.remote_ip) AS remote_ip, host(c.cgnat_ip) AS wan_ip, c.ipv6_prefix, c.connection_request_url, c.conn_req_user,
 			c.conn_req_state, c.inform_interval_s, c.desired_interval_s, c.interval_state, c.rx_power, c.tx_power, c.temperature,
 			c.uptime_s, c.wifi, c.resources, c.last_inform_at, c.last_boot_at, c.last_events, c.status, c.first_seen_at, c.updated_at,
-			sb.name AS subscriber_name, sb.code AS subscriber_code
-		FROM cpes c LEFT JOIN subscribers sb ON sb.id=c.subscriber_id WHERE c.id=$1) x`, id).Scan(&raw)
+			sb.name AS subscriber_name, sb.code AS subscriber_code,
+			EXISTS (SELECT 1 FROM user_favorites f WHERE f.cpe_id=c.id AND f.user_id=$2) AS favorite
+		FROM cpes c LEFT JOIN subscribers sb ON sb.id=c.subscriber_id WHERE c.id=$1) x`, id, userOf(r).ID).Scan(&raw)
 	if err != nil {
 		if !isNoRows(err) {
 			logErr("getCPE", err)
@@ -152,6 +158,26 @@ func (s *Server) getCPE(w http.ResponseWriter, r *http.Request) {
 		out["driver"] = map[string]string{"slug": d.Slug, "name": d.Name, "status": d.Status}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// setFavorite marca ou desmarca a CPE como favorita do usuário.
+func (s *Server) setFavorite(on bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := cpeID(w, r)
+		if !ok {
+			return
+		}
+		q := `DELETE FROM user_favorites WHERE user_id=$1 AND cpe_id=$2::uuid`
+		if on {
+			q = `INSERT INTO user_favorites(user_id,cpe_id) SELECT $1, id FROM cpes WHERE id=$2::uuid ON CONFLICT DO NOTHING`
+		}
+		if _, err := s.St.DB.Exec(r.Context(), q, userOf(r).ID, id); err != nil {
+			logErr("setFavorite", err)
+			fail(w, 500, "db", "Não consegui gravar o favorito.")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"favorite": on})
+	}
 }
 
 func (s *Server) cpeMetrics(w http.ResponseWriter, r *http.Request) {

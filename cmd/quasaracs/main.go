@@ -36,6 +36,7 @@ import (
 	"github.com/Kallebe-Assis/ServerACS/internal/queue"
 	"github.com/Kallebe-Assis/ServerACS/internal/secret"
 	"github.com/Kallebe-Assis/ServerACS/internal/store"
+	"github.com/Kallebe-Assis/ServerACS/internal/update"
 	"github.com/Kallebe-Assis/ServerACS/internal/worker"
 )
 
@@ -50,6 +51,8 @@ func main() {
 	case "version", "--version", "-v":
 		fmt.Printf("QuasarACS %s %s %s\n", buildinfo.Version, buildinfo.Commit, buildinfo.BuildDate)
 		return
+	case "fetch-release":
+		err = fetchRelease(os.Args[2:])
 	case "healthcheck":
 		err = healthcheck()
 	case "migrate":
@@ -71,7 +74,7 @@ func main() {
 	case "serve":
 		err = serve()
 	default:
-		err = fmt.Errorf("comando desconhecido %q (use serve, migrate, reset-password, backup-upload, backup-pgdump-args, healthcheck, version)", cmd)
+		err = fmt.Errorf("comando desconhecido %q (use serve, migrate, reset-password, backup-upload, backup-pgdump-args, fetch-release, healthcheck, version)", cmd)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "erro:", err)
@@ -88,7 +91,7 @@ func healthcheck() error {
 	case "worker":
 		return nil // o worker não abre porta; o Docker o reinicia se o processo cair
 	default:
-		url = "http://127.0.0.1" + port(os.Getenv("QACS_PANEL_ADDR"), ":8090") + "/api/v1/health"
+		url = "http://127.0.0.1" + port(os.Getenv("QACS_PANEL_ADDR"), ":8090") + "/api/health"
 	}
 	c := &http.Client{Timeout: 4 * time.Second}
 	res, err := c.Get(url)
@@ -219,6 +222,9 @@ func serve() error {
 		if cw != nil {
 			a.OnACSChange = cw.InvalidateAuth
 		}
+		a.Update = &update.Checker{API: cfg.GitHubAPI, Repo: cfg.UpdateRepo, Dir: update.Dir(cfg.UpdateDir),
+			Token: func(ctx context.Context) string { return st.GetSecret(ctx, store.KeyUpdateToken) }}
+		go a.Update.Run(ctx)
 		lic.SetMetrics(a.Metrics)
 		a.Backup = cfgbackup.NewRunner(st, lic, buildinfo.Version, cfg.DataDir)
 		lic.SetConfigBackup(func() any { return a.Backup.State() }, a.Backup.Request)
@@ -267,6 +273,26 @@ func serve() error {
 	wg.Wait()
 	log.Printf("encerrado")
 	return err
+}
+
+// fetchRelease baixa o instalador e a imagem de uma versão. É o servidor (root) que chama, num container à parte, na
+// atualização pelo painel. O token (repositório privado) vem de QACS_GITHUB_TOKEN, nunca por argumento.
+func fetchRelease(args []string) error {
+	if len(args) != 3 {
+		return errors.New("uso: quasaracs fetch-release DONO/REPOSITORIO TAG PASTA")
+	}
+	c, err := update.NewClient(os.Getenv("QACS_GITHUB_API"), args[0], os.Getenv("QACS_GITHUB_TOKEN"))
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	r, err := c.Fetch(ctx, args[1], args[2])
+	if err != nil {
+		return err
+	}
+	fmt.Printf("version=%s\ncommit=%s\n", r.Version, r.Commit)
+	return nil
 }
 
 func cliStore() (*store.Store, error) {

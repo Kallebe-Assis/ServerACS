@@ -31,6 +31,9 @@ type Config struct {
 	DataKey        string // QACS_DATA_KEY (≥ 32): cifra das senhas de CPE no banco
 	Workers        int    // QACS_WORKERS: goroutines consumidoras no papel worker (padrão 4)
 	Tier           int    // QACS_TIER: CPEs previstas (escolhe limites; padrão 2000)
+	UpdateDir      string // QACS_UPDATE_DIR: pasta trocada com o servidor na atualização pelo painel (vazio = sem o recurso)
+	UpdateRepo     string // QACS_UPDATE_REPO: dono/repositório das versões
+	GitHubAPI      string // QACS_GITHUB_API
 	MaxSessions    int    // QACS_CWMP_MAX_SESSIONS: pedidos simultâneos na porta CWMP (padrão pela faixa)
 
 	nets atomic.Pointer[[]netip.Prefix] // redes das CPEs vindas do painel (Configurações)
@@ -91,6 +94,9 @@ func Load() (*Config, error) {
 		Workers:       envInt("QACS_WORKERS", 4),
 		Tier:          envInt("QACS_TIER", 2000),
 		MaxSessions:   envInt("QACS_CWMP_MAX_SESSIONS", 0),
+		UpdateDir:     env("QACS_UPDATE_DIR", ""),
+		UpdateRepo:    env("QACS_UPDATE_REPO", "Kallebe-Assis/ServerACS"),
+		GitHubAPI:     env("QACS_GITHUB_API", ""),
 	}
 	switch c.Role {
 	case "all", "cwmp", "api", "worker":

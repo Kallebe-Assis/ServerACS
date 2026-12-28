@@ -4,10 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>QuasarACS</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-<div id="app"><div class="center muted">Carregando…</div></div>
+<div class="notice" id="notice" role="status" hidden><span class="spinner small"></span><span data-text></span><button class="btn small" data-reload hidden>Recarregar</button></div>
+<div id="app"><div class="center"><span class="spinner" role="status" aria-label="Carregando"></span></div></div>
+<script src="/ui.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

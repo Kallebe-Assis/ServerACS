@@ -12,7 +12,7 @@ hora: sincronizar, ping, traceroute e reiniciar.
 O produto se chama **QuasarACS**; o repositório é `Kallebe-Assis/ServerACS` e a imagem `ghcr.io/kallebe-assis/serveracs`.
 
 Este README descreve **o sistema inteiro, item por item**: cada tela, o que ela faz, como funciona por trás, como
-instalar e como resolver problemas. Ele foi escrito a partir do código da versão **0.2.0** (dezembro de 2026).
+instalar e como resolver problemas. Ele foi escrito a partir do código da versão **0.3** (dezembro de 2026).
 O projeto completo, com todas as decisões (D1 a D33) e as fases seguintes, está em
 [`roteiro_server_ACS.md`](roteiro_server_ACS.md).
 
@@ -47,7 +47,7 @@ O projeto completo, com todas as decisões (D1 a D33) e as fases seguintes, est�
 
 ## 1. O que o QuasarACS faz (e o que ainda não faz)
 
-| Faz na versão 0.2.0 | Fica para depois |
+| Faz na versão 0.3 | Fica para depois |
 |---|---|
 | Recebe os informes TR-069 de qualquer CPE TR-098 ou TR-181 | Configurar Wi-Fi, PPPoE ou VLAN pelo painel (fase 2) |
 | Lê sinal RX/TX, temperatura, PPPoE, IP WAN, Wi-Fi, dispositivos, CPU, memória, tempo ligado | Provisionamento automático (ZTP) e presets (fase 2) |
@@ -58,6 +58,7 @@ O projeto completo, com todas as decisões (D1 a D33) e as fases seguintes, est�
 | Grava só duas coisas na CPE: o **intervalo de informe** e as **credenciais de Connection Request** | Qualquer outra escrita na CPE |
 | Painel com login, 2FA, perfis, auditoria, Adoção, Modo Campo e **Configurações** (redes, IPs do painel, retenção, backup, NetQuasar) | Restaurar o banco pelo painel (é pela linha de comando) |
 | **Backup**: configuração cifrada na Central NQ (diário e quando ela pede) e banco no S3 (B2, R2, AWS, MinIO) com 30 dias | |
+| **Atualiza pelo próprio painel**, consultando o GitHub (com ou sem token), ou pela Central; volta sozinho se a versão nova não subir | |
 | Licença pela Central NQ, com as métricas do ACS no check-in | Drivers de cada marca (feitos na bancada, com CPE real) |
 
 Escolha consciente do roteiro: **na v1 o ACS é para coletar métricas, não para gerenciar as CPEs.** Por isso ele
@@ -116,9 +117,18 @@ chama as CPEs (Connection Request) quando alguém pede uma ação.
 
 - **Menu lateral** com as telas que o seu perfil pode ver. Embaixo: seu nome, seu perfil e **Sair**.
 - No celular o menu vira uma linha no topo.
-- Tema escuro, sem build de front-end: HTML, CSS e JavaScript ficam dentro do binário.
-- **Situação da CPE** aparece como etiqueta colorida: verde *Online*, cinza *Offline*, vermelha *Sinal crítico*.
-  CPE atendida por driver genérico mostra a etiqueta amarela *genérico*.
+- Visual do padrão dos painéis Origem (v1.1.0): tema escuro neutro com uma cor de destaque; cor de estado só no que
+  pede atenção. HTML, CSS e JavaScript ficam dentro do binário (`ui.js` = peças comuns; `app.js` = telas).
+- **Janelas** ocupam 75% da tela, com os dados em colunas; confirmações são pequenas e dizem o que vai acontecer.
+- **Segurar para confirmar** nas ações delicadas (reiniciar CPE, gerar senha nova do ACS, desativar usuário, zerar 2FA,
+  apagar driver, restaurar backup): só acontece quando a barra enche; soltar antes cancela.
+- O **próprio botão** mostra o andamento e termina em sucesso ou erro, com a explicação ao lado.
+- **Coração** na lista e na tela da CPE marca favoritas (de cada usuário; filtro *Favoritas*).
+- **Aviso no topo, para todos os logados:** enquanto o servidor atualiza, as alterações ficam pausadas e só a leitura
+  continua. "Sem conexão" só aparece quando o servidor realmente não responde.
+- Quem pede menos movimento no sistema operacional não vê animações.
+- **Situação da CPE**: ponto e texto, verde *Online*, cinza *Offline*, vermelho *Sinal crítico*. CPE atendida por
+  driver genérico mostra a etiqueta *genérico*.
 - Tempos relativos ("há 3 min") nas listas e data completa nos detalhes.
 - Se a licença estiver bloqueada, qualquer tela vira **Acesso suspenso**, com o motivo e o botão **Verificar
   novamente**. As CPEs continuam sendo atendidas.
@@ -224,7 +234,7 @@ Ninguém desativa a si mesmo nem troca o próprio perfil.
 
 ### 5.9.1 Configurações (`/configuracoes`) — `settings.manage`
 
-Quatro abas:
+Cinco abas: Rede, Retenção, Backup, NetQuasar e Atualização.
 
 **Rede**
 - **Redes das CPEs**: lista em CIDR (IP sozinho vira /32). Só esses endereços falam com a porta CWMP, e o ACS só faz
@@ -269,6 +279,17 @@ LAN e auditoria. Mostra a estimativa de disco por dia de histórico. A limpeza r
     atualiza o nome do assinante pelo login PPPoE e liga as CPEs sem vínculo (vínculo manual não é trocado).
 - *Link para abrir a CPE*: `https://<painel>/abrir?pppoe=…` (ou `serial=`, `mac=`) abre a CPE direto (ou a lista,
   se houver mais de uma).
+
+**Atualização**
+- Versão instalada, versão nova (se houver) e **o que muda** (a primeira linha de cada commit). O painel consulta o
+  GitHub 1 minuto depois de subir e a cada 6 horas; **Verificar agora** consulta na hora. Com versão nova, o menu
+  *Configurações* mostra um aviso.
+- **Atualizar agora**: baixa o pacote e a imagem da Release, confere tamanho e SHA-256, copia o banco, troca os
+  containers e espera responder. A tela mostra cada etapa ao vivo. Se a versão nova não subir, a anterior volta sozinha.
+- **Token** (só para repositório privado): fine-grained, só este repositório, *Contents: read*. É testado antes de
+  gravar, fica cifrado no banco, não aparece de novo e não entra no backup de configuração. Sem token, a consulta é
+  pública (limite do GitHub: 60 por hora por IP).
+- O repositório é o do `.env` (`QACS_UPDATE_REPO`); não dá para trocar pelo painel, de propósito.
 
 ### 5.10 Sistema (`/sistema`)
 Versão e commit, última migração do banco, porta CWMP (e se tem HTTPS), faixa de CPEs, informes por minuto, fila e
@@ -503,7 +524,7 @@ Senhas com bcrypt (custo 12, 8 a 72 caracteres). Sessão em cookie `qacs_session
 ### 12.4 Auditoria
 Registra login (certo e errado), primeiro administrador, troca de senha, 2FA, criação e alteração de usuários e
 perfis, cada ação pedida numa CPE, vínculo manual, exclusão de CPE, importação e exclusão de drivers, mudanças nas
-configurações do ACS (sem a senha) e cada gravação feita nas CPEs. Guarda 30 dias.
+configurações do ACS (sem a senha), pedidos de atualização, troca do token do GitHub e cada gravação feita nas CPEs. Guarda 30 dias.
 
 ---
 
@@ -621,11 +642,15 @@ se o erro for do dado, descarta e registra no log.
 ### 16.1 Entrega (GitHub → Central → servidor)
 O workflow `.github/workflows/pacote.yml` roda a cada push na `main` (e em tags `v*`):
 
+**Versão:** cada commit na `main` é uma versão. O número é `VERSION` + quantidade de commits (`scripts/version.sh`):
+com `VERSION` = `0.3`, o 57º commit é a **0.3.57**. Para mudar o começo do número, edite `VERSION`. A Central mostra
+uma numeração própria no cadastro; a versão do ACS é a do painel e a do `/api/health`.
+
 1. **testes**: `go vet` e `go test` com PostgreSQL 16 e Redis.
 2. **imagem**: publica `ghcr.io/<dono>/serveracs:<sha7>` e `:latest` (ou `:<versão>` na tag), com
    `LICENSE_ENFORCE=true`.
 3. **instalador**: gera `quasaracs-<versão>-installer.tar.gz` e publica na Release `build-<sha7>` (pré-lançamento),
-   guardando as 10 últimas. A imagem é publicada antes da Release, então quando a Central acha o pacote a imagem já
+   junto com a imagem (`quasaracs-<versão>-image.tar.gz`, usada na atualização pelo painel), guardando as 10 últimas. A imagem é publicada antes da Release, então quando a Central acha o pacote a imagem já
    existe.
 
 O servidor **não recebe código-fonte**: recebe o instalador (scripts + compose) e baixa a imagem compilada.
@@ -656,7 +681,9 @@ Verifica sem alterar nada e imprime uma linha `::check::` por item. Qualquer fal
 Verificação → Docker (instala pelo get.docker.com se faltar) → trava contra projeto Docker de mesmo nome de outra
 pasta → `.env` → cópia do compose e do comando `quasaracs` → `docker login` com o token, `pull`, `logout` → backup do
 banco se for reinstalação → `up -d` → espera o painel responder (até 3 min; se falhar, mostra as 30 últimas linhas
-com senhas mascaradas) → timer de backup diário.
+com senhas mascaradas) → timer de backup diário e serviço de atualização pelo painel. A espera confere painel, porta
+CWMP e worker, e desiste antes se um container estiver caindo em ciclo. Se o registro recusar o token, tenta sem login
+(a imagem é pública).
 
 **O `.env`** (permissão 600): gerados **uma única vez** `POSTGRES_PASSWORD`, `REDIS_PASSWORD`,
 `QACS_SESSION_SECRET` e `QACS_DATA_KEY` (**nunca troque a `QACS_DATA_KEY`**: ela cifra as senhas gravadas nas
@@ -667,6 +694,13 @@ Backup do banco (`pg_dump`, conferido, mantém 10; **sem backup não atualiza**)
 baixa só `cwmp`, `api` e `worker` → troca os containers → espera responder. **Se não subir:** volta a imagem e o
 compose anteriores; se ainda assim não responder (banco já migrado), restaura o backup e sobe de novo. Termina com
 código 1 e "a atualização falhou e o sistema voltou para X".
+
+### 16.4.1 Atualização pedida no painel
+O painel roda num container **sem acesso ao Docker**. Ele só grava um pedido (a tag e, se houver, o token) em
+`atualizacao/pedido`. No servidor, `quasaracs-update.path` (systemd; sem systemd, cron de 1 minuto) percebe e chama
+`quasaracs painel-atualizar`, que confere o formato, baixa do repositório fixado no `.env` e roda o mesmo
+`install.sh update` do pacote novo. O andamento fica em `atualizacao/estado`, que o container só lê; as atualizações
+feitas pela Central também aparecem ali.
 
 ### 16.5 Outras ações e arquivos
 - `status` (versão, containers, saúde) e `restart`.
@@ -681,6 +715,7 @@ código 1 e "a atualização falhou e o sistema voltou para X".
 | `/opt/quasaracs/docker-compose.yml` | Compose (substituído a cada atualização) |
 | `/opt/quasaracs/.env` | Senhas, chaves, licença, imagem, versão (600) |
 | `/opt/quasaracs/backups/` | Backups do banco (`.dump`) |
+| `/opt/quasaracs/atualizacao/` | Pedido e andamento da atualização pelo painel |
 | `/opt/quasaracs/Caddyfile` | Só com domínio |
 | `/usr/local/bin/quasaracs` | Comando de manutenção |
 | `quasaracs-backup.timer` | Backup diário às 02:40 (+ até 30 min aleatórios), guarda 7 diários |
@@ -700,7 +735,18 @@ quasaracs version
 
 ### 16.7 Desinstalar
 `uninstall.sh` **mantém os dados por padrão**: para e remove os containers e deixa os volumes (banco, Redis) e a
-pasta com `.env` e backups. `uninstall.sh --apagar-tudo` remove também volumes, pasta, comando e timer.
+pasta com `.env` e backups. `uninstall.sh --apagar-tudo` remove também volumes, pasta, imagens, comando e serviços. O
+backup diário e a atualização pelo painel são desligados nos dois casos.
+
+### 16.8 Sem a Central (só com o repositório)
+```
+git clone https://github.com/Kallebe-Assis/ServerACS.git
+sudo bash ServerACS/scripts/instalar.sh       # não pergunta nada; opções por variável (ver .env.example)
+sudo bash ServerACS/scripts/atualizar.sh
+sudo bash ServerACS/scripts/desinstalar.sh    # mantém os dados; REMOVER_DADOS=1 apaga tudo
+```
+Usa a imagem pronta do commit; se ela não existir, compila no servidor. **Sem chave de licença o painel fica
+bloqueado**: para uso normal, instale pela Central.
 
 ---
 
@@ -723,6 +769,12 @@ pasta com `.env` e backups. `uninstall.sh --apagar-tudo` remove também volumes,
 | `QACS_CWMP_MAX_SESSIONS` | pela faixa (300, 800, 1.500, 2.000) | Pedidos simultâneos na porta CWMP; acima disso a CPE recebe 503 com `Retry-After` aleatório de 30 a 300 s |
 | `QACS_TIER` | `2000` | Faixa de CPEs (intervalo padrão, recursos) |
 | `QACS_LICENSE_KEY`, `QACS_CENTRAL_URL`, `QACS_CENTRAL_PUBKEY` | vazios | Licença da Central |
+
+| `QACS_UPDATE_REPO` | `Kallebe-Assis/ServerACS` | Repositório consultado pela atualização do painel |
+| `QACS_GITHUB_API` | `https://api.github.com` | Endereço da API do GitHub |
+| `QACS_UPDATE_DIR` | vazio | Pasta de pedidos de atualização (o compose define; vazio = atualização pelo painel desligada) |
+
+O `.env.example` lista todas as variáveis do servidor.
 
 No `.env` do servidor também: `QACS_PANEL_PORT`, `QACS_CWMP_PORT`, `QACS_PANEL_BIND`, `QACS_CWMP_BIND`,
 `PG_SHARED_BUFFERS`, `QACS_DOMAIN`, `QACS_ACME_EMAIL`, `COMPOSE_PROFILES`.
@@ -823,16 +875,22 @@ go run ./cmd/qacs-seedhist -db "$QACS_DATABASE_URL" -n 50000 -days 30 -interval 
 ## 20. Mapa de rotas (interface e API)
 
 **Interface:** `/` Painel · `/cpes` · `/cpes/<id>?tab=geral|historico|hosts|acoes|eventos` · `/alertas` · `/sem-vinculo` · `/adocao` ·
-`/drivers` · `/configuracoes?tab=rede|retencao|backup|netquasar` · `/usuarios` · `/auditoria` · `/sistema` · `/conta` · `/campo` ·
+`/drivers` · `/configuracoes?tab=rede|retencao|backup|netquasar|atualizacao` · `/usuarios` · `/auditoria` · `/sistema` · `/conta` · `/campo` ·
 `/abrir?pppoe=|serial=|mac=` (link vindo do NetQuasar).
 
 **Porta CWMP:** `POST /` (qualquer caminho) para as CPEs · `GET /health` só do próprio servidor.
+
+**Saúde:** `GET` ou `HEAD` em **`/api/health`** (sem login, liberada mesmo com restrição de IP ou licença bloqueada):
+`200` com `{"status":"ok","version","commit","db","redis","updating"}` ou `503` se o banco ou o Redis falharem. É a URL
+para cadastrar em qualquer monitor: `http://<ip>:8090/api/health`.
 
 **API** (`/api/v1`, JSON; pedidos que alteram precisam de `X-QACS: 1`):
 
 | Método e caminho | Permissão | Faz |
 |---|---|---|
-| `GET /health` | livre | Saúde (banco e Redis) |
+| `GET /health` | livre | O mesmo que `/api/health` |
+| `GET /notice` | livre | Versão e se o servidor está atualizando |
+| `GET /update` · `POST /update/check` · `POST /update/start` `{tag}` · `PUT /update/token` `{token}` | `settings.manage` | Atualização pelo painel |
 | `GET /setup/status` | livre | Precisa do assistente? |
 | `GET /license/status` | livre | Situação da licença |
 | `POST /setup` | licença | Primeiro administrador + credenciais ACS |
@@ -847,6 +905,7 @@ go run ./cmd/qacs-seedhist -db "$QACS_DATABASE_URL" -n 50000 -days 30 -interval 
 | `GET /cpes/{id}/params` | `cpes.tree` | Valores padronizados da última coleta |
 | `POST /cpes/{id}/tasks` `{type, host}` | pela ação | `sync`, `ping`, `traceroute`, `reboot` |
 | `POST /cpes/bulk-sync` `{q, status}` | `cpes.sync` | Sincronizar a lista (até 500; `too_many` acima disso) |
+| `PUT` / `DELETE /cpes/{id}/favorite` | `cpes.view` | Favorita do usuário logado |
 | `PUT /cpes/{id}/link` `{login,name,code}` ou `{auto:true}` | `cpes.link` | Vínculo manual |
 | `DELETE /cpes/{id}` | `cpes.delete` | Apaga a CPE e o histórico |
 | `GET /field/search?q=` | `field.use` | Modo Campo |
@@ -868,7 +927,7 @@ go run ./cmd/qacs-seedhist -db "$QACS_DATABASE_URL" -n 50000 -days 30 -interval 
 
 Respostas de erro: `{"error": "<código>", "message": "<texto para mostrar>"}`. Códigos comuns:
 `unauthenticated` (401), `forbidden`, `csrf`, `license_blocked` (403), `not_found`, `already_queued` (409),
-`rate_limited` (429), `totp_required`, `totp_invalid`, `ip_not_allowed` (403), `lockout`, `bad_signature` (401).
+`updating` (503, atualização em andamento), `rate_limited` (429), `totp_required`, `totp_invalid`, `ip_not_allowed` (403), `lockout`, `bad_signature` (401).
 
 ---
 
@@ -906,6 +965,12 @@ real.**
 painel, retenção, backup, NetQuasar); backup de configuração na Central e do banco no S3; integração com o NetQuasar
 (lado do ACS); limite de sessões na porta CWMP; simulador de CPEs e teste de carga (§18), que achou e corrigiu a
 ordem das mensagens no worker.
+
+**v0.3.N (28/12/2026):** cada commit vira uma versão; `/api/health`; atualização pelo painel com ou sem token;
+visual do padrão v1.1.0; favoritas; instalação só com o repositório. Instalar, reinstalar, atualizar (pela Central e
+pelo painel), volta automática de uma versão defeituosa, desinstalar, restaurar o banco e apagar tudo foram testados
+num Debian 12 com systemd simulado em container, usando o lançador real da Central. **Falta repetir numa VM de verdade,
+pela Central publicada, e com uma CPE real.**
 
 Próximos passos (roteiro §21):
 1. Primeira instalação pela Central numa VM de teste e primeira CPE real; repetir o teste de carga na VM (Linux)

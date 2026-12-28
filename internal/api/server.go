@@ -26,6 +26,7 @@ import (
 	"github.com/Kallebe-Assis/ServerACS/internal/secret"
 	"github.com/Kallebe-Assis/ServerACS/internal/store"
 	"github.com/Kallebe-Assis/ServerACS/internal/system"
+	"github.com/Kallebe-Assis/ServerACS/internal/update"
 	"github.com/Kallebe-Assis/ServerACS/internal/web"
 )
 
@@ -44,6 +45,8 @@ type Server struct {
 	nqLim    limiter
 	// Backup: backup de configuração para a Central (papel api); nil nos testes que não usam.
 	Backup *cfgbackup.Runner
+	// Update: versões no GitHub e atualização pelo painel; nil = recurso desligado.
+	Update *update.Checker
 }
 
 type ctxKey int
@@ -98,12 +101,16 @@ func (s *Server) Handler() http.Handler {
 	r.Use(middleware.Recoverer)
 	r.Use(securityHeaders)
 	r.Use(s.panelGate)
+	r.Get("/api/health", s.health) // endereço padrão dos produtos Origem (monitor, Central, instalador)
+	r.Head("/api/health", s.health)
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/health", s.health)
+		r.Get("/notice", s.notice)
 		r.Get("/setup/status", s.setupStatus)
 		r.Get("/license/status", s.licenseStatus)
 		r.Group(func(r chi.Router) {
 			r.Use(s.licenseGate)
+			r.Use(s.updateGate)
 			// NetQuasar: assinatura HMAC no lugar da sessão (netquasar.go)
 			r.Get("/integrations/netquasar/cpe", s.nqCPE)
 			r.Put("/integrations/netquasar/subscribers", s.nqSubscribers)
@@ -130,6 +137,8 @@ func (s *Server) Handler() http.Handler {
 				r.With(s.perm("cpes.tree")).Get("/cpes/{id}/params", s.cpeParams)
 				r.With(s.perm("cpes.sync")).Post("/cpes/bulk-sync", s.bulkSync)
 				r.With(s.perm("cpes.view")).Post("/cpes/{id}/tasks", s.createTask) // permissão por tipo dentro
+				r.With(s.perm("cpes.view")).Put("/cpes/{id}/favorite", s.setFavorite(true))
+				r.With(s.perm("cpes.view")).Delete("/cpes/{id}/favorite", s.setFavorite(false))
 				r.With(s.perm("cpes.link")).Put("/cpes/{id}/link", s.linkCPE)
 				r.With(s.perm("cpes.delete")).Delete("/cpes/{id}", s.deleteCPE)
 				r.With(s.perm("field.use")).Get("/field/search", s.fieldSearch)
@@ -149,6 +158,12 @@ func (s *Server) Handler() http.Handler {
 				r.With(s.perm("settings.manage")).Put("/settings/acs", s.putACSSettings)
 				r.With(s.perm("settings.manage")).Get("/settings/system", s.getSystemSettings)
 				r.With(s.perm("settings.manage")).Put("/settings/system", s.putSystemSettings)
+				if s.Update != nil {
+					r.With(s.perm("settings.manage")).Get("/update", s.getUpdate)
+					r.With(s.perm("settings.manage")).Post("/update/check", s.checkUpdate)
+					r.With(s.perm("settings.manage")).Post("/update/start", s.startUpdate)
+					r.With(s.perm("settings.manage")).Put("/update/token", s.putUpdateToken)
+				}
 				r.With(s.perm("settings.manage")).Get("/backup", s.getBackup)
 				r.With(s.perm("settings.manage")).Put("/backup/s3", s.putBackupS3)
 				r.With(s.perm("settings.manage")).Post("/backup/s3/test", s.testBackupS3)
@@ -238,7 +253,8 @@ func (s *Server) audit(r *http.Request, action string, cpeID *string, v any, sta
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	out := map[string]any{"status": "ok", "version": buildinfo.Version, "commit": buildinfo.Commit, "role": s.Cfg.Role}
+	out := map[string]any{"status": "ok", "version": buildinfo.Version, "commit": buildinfo.Commit, "role": s.Cfg.Role,
+		"db": "ok", "redis": "ok", "updating": s.updating()}
 	code := http.StatusOK
 	if err := s.St.DB.Ping(ctx); err != nil {
 		out["status"], out["db"] = "degraded", "indisponível"
@@ -494,6 +510,9 @@ func (s *Server) Metrics(ctx context.Context) map[string]any {
 	if err := s.St.DB.QueryRow(ctx, `SELECT (SELECT count(*) FROM cpes WHERE subscriber_id IS NULL),
 		(SELECT count(*) FROM alerts WHERE status='open')`).Scan(&unlinked, &alertsOpen); err == nil {
 		m["cpes_unlinked"], m["alerts_open"] = unlinked, alertsOpen
+	}
+	if s.Update != nil {
+		m["update_available"] = s.Update.Latest()
 	}
 	m["disk_guard"] = s.St.Get(ctx, store.KeyDiskGuard, "0") == "1"
 	if s.Q != nil {

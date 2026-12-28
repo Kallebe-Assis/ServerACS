@@ -80,6 +80,9 @@
 | D32 | Retenção | **Auditoria 30 dias; histórico de hosts 30 dias** (mesmo prazo das métricas) | Configurável |
 | D33 | Limite do plano | **Sem limite de CPEs por enquanto** | A Central só recebe e mostra `cpes_total`; regra de plano por faixa decidida depois |
 | D31 | Colocar as CPEs no ACS | **CPEs começam sem configuração TR-069**; adoção gradual (1 CPE de teste → aos poucos), feita por técnico no local ou por acesso remoto | O ACS traz guia de configuração por marca e acompanha a adoção (§2.5) |
+| D34 | Versões | **Cada commit na `main` é uma versão**: `VERSION` (0.3) + número de commits | Ninguém edita número; painel, Release e `/api/health` mostram o mesmo |
+| D35 | Atualização | Pela **Central** ou **pelo painel**, consultando o GitHub com ou sem token | O container não tem acesso ao Docker: só deixa um pedido; quem atualiza é um serviço do servidor, com backup e volta automática |
+| D36 | Visual | Padrão dos painéis Origem v1.1.0, **sem Suporte e Ajuda por enquanto** | Mesma identidade dos outros produtos; as rotas `/painel/v1/*` não se aplicam (quem fala com o servidor do cliente é a Central) |
 
 ---
 
@@ -312,7 +315,7 @@ Uso: `bash install.sh <ação>` com as variáveis `NQ_*` da Central (`01-contrat
 | Ação | Faz |
 |---|---|
 | `check` | Verificações (§5.1) sem alterar nada; sai 0 ou 2 |
-| `install` (também reinstala) | Verifica → instala Docker se faltar → cria `/opt/quasaracs` → gera `.env` (senhas só na 1.ª vez; reinstalação mantém) → grava licença (`NQ_LICENSE_KEY`, `NQ_CENTRAL_URL`, `NQ_PUBLIC_KEY`) → login no registro, `docker compose pull`, logout → `up -d` → espera `/api/v1/health` até 180 s → aplica nftables → instala comando `quasaracs` e backup diário → `::ok:: Instalação concluída — versão X` |
+| `install` (também reinstala) | Verifica → instala Docker se faltar → cria `/opt/quasaracs` → gera `.env` (senhas só na 1.ª vez; reinstalação mantém) → grava licença (`NQ_LICENSE_KEY`, `NQ_CENTRAL_URL`, `NQ_PUBLIC_KEY`) → login no registro, `docker compose pull`, logout → `up -d` → espera `/api/health` até 180 s → aplica nftables → instala comando `quasaracs` e backup diário → `::ok:: Instalação concluída — versão X` |
 | `update` | Espaço ≥ 3 GB → **backup do banco antes** (sem backup não atualiza) → guarda a imagem atual como rollback → pull da nova → troca `cwmp`, `api`, `worker` → health → ok; senão **volta a imagem anterior e, se preciso, restaura o banco** e sai 1 |
 | `status` | Versão, containers, disco, memória, CPEs online, tamanho da fila, últimas linhas de log (senhas mascaradas) |
 | `restart` | `docker compose restart` + health |
@@ -869,6 +872,14 @@ Servidor no ar → **1 CPE de teste** → um pequeno grupo (ex.: ~50 CPEs) por 7
     (§18.2). O teste achou um defeito real, corrigido: mensagens da mesma CPE fora de ordem no worker faziam ~9% das
     CPEs novas perderem as credenciais de Connection Request; agora o worker processa em pistas por CPE.
   - Falta: repetir a carga na VM Linux com 50 mil CPEs (no Windows a fila de conexões do sistema limita o teste).
+
+**Andamento (28/12/2026, v0.3.N):**
+- Versão por commit, `/api/health`, atualização pelo painel (com ou sem token), novo visual, favoritas, instalação só
+  com o repositório (`instalar.sh`, `atualizar.sh`, `desinstalar.sh`) e `.env.example`.
+- Testado num Debian 12 com systemd em container, com o lançador real da Central: instalar, reinstalar, atualizar pela
+  Central e pelo painel, volta automática de uma versão defeituosa, desinstalar, restaurar o banco e apagar tudo. O teste
+  achou e corrigiu: o instalador escondia as mensagens de erro do Docker.
+- Falta: repetir na VM de verdade, pela Central, e adotar a primeira CPE real.
 
 ### Fase 2 — Gestão
 Presets e ZTP, Wi-Fi pelo painel, troca de aparelho, auto-cura, ERP (HubSoft → IXC), WhatsApp com QR Code, firmware OTA, escrita na árvore (SuperAdmin), WireGuard/VPS.

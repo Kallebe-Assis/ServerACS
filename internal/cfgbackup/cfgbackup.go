@@ -44,7 +44,8 @@ const (
 var SecretKeys = []string{store.KeyACSPass, store.KeyS3Secret, store.KeyNQSecret}
 
 // skipKeys: estado interno, não configuração.
-var skipKeys = map[string]bool{store.KeySetupDone: true, store.KeyDiskGuard: true, store.KeyS3Last: true}
+var skipKeys = map[string]bool{store.KeySetupDone: true, store.KeyDiskGuard: true, store.KeyS3Last: true,
+	store.KeyUpdateToken: true} // token do GitHub: é deste servidor, não vai no backup
 
 // State é o que vai no check-in da Central ("config_backup") e aparece na tela Backup.
 type State struct {

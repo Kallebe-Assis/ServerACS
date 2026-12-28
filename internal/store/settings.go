@@ -38,6 +38,9 @@ const (
 	KeyNQEvents       = "nq_webhook_events" // tipos de alerta enviados (vazio = todos)
 	KeyPanelPublicURL = "panel_public_url"  // endereço do painel do ACS visto pelo NetQuasar (links)
 
+	// Atualização pelo painel: token de leitura do repositório (só se ele for privado); cifrada
+	KeyUpdateToken = "update_token"
+
 	DefaultRetention = 30
 	MinRetention     = 7
 	MaxRetention     = 90

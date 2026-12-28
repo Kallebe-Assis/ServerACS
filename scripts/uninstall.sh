@@ -21,11 +21,18 @@ if [[ -f "$DIR/docker-compose.yml" ]] && command -v docker >/dev/null; then
     docker compose --project-directory "$DIR" -f "$DIR/docker-compose.yml" --env-file "$DIR/.env" --profile https down --remove-orphans || true
   fi
 fi
+# sem os containers, o backup diário e a atualização pelo painel não têm o que fazer (reinstalar liga de novo)
+if command -v systemctl >/dev/null; then systemctl disable --now quasaracs-backup.timer quasaracs-update.path >/dev/null 2>&1 || true; systemctl reset-failed "quasaracs*" >/dev/null 2>&1 || true; fi
+rm -f /etc/systemd/system/quasaracs-backup.{service,timer} /etc/systemd/system/quasaracs-update.{service,path} \
+  /etc/cron.d/quasaracs-backup /etc/cron.d/quasaracs-atualizar "$DIR/atualizacao/pedido/pedido"
+if command -v systemctl >/dev/null; then systemctl daemon-reload >/dev/null 2>&1 || true; fi
 if (( ALL )); then
   echo "::step:: Apagando arquivos"
-  systemctl disable --now quasaracs-backup.timer >/dev/null 2>&1 || true
-  rm -f /etc/systemd/system/quasaracs-backup.{service,timer} /etc/cron.d/quasaracs-backup /usr/local/bin/quasaracs
-  systemctl daemon-reload >/dev/null 2>&1 || true
+  if [[ -f "$DIR/.env" ]] && command -v docker >/dev/null; then
+    IMG="$(sed -n 's/^QACS_IMAGE=//p' "$DIR/.env" | tail -1)"
+    [[ -z "$IMG" ]] || docker images "${IMG%:*}" --format '{{.Repository}}:{{.Tag}}' | xargs -r docker rmi >/dev/null 2>&1 || true
+  fi
+  rm -f /usr/local/bin/quasaracs
   rm -rf --one-file-system "$DIR"
   echo "::ok:: QuasarACS removido por completo (banco, Redis e pasta apagados)."
 else

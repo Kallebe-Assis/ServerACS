@@ -10,7 +10,7 @@
 #
 # Variáveis da Central (01-contrato-central §5.1): NQ_ACTION, NQ_DIR, NQ_PORT, NQ_IMAGE, NQ_IMAGE_TAG, NQ_REG_HOST,
 # NQ_REG_USER, NQ_REG_TOKEN (segredo), NQ_LICENSE_KEY (segredo), NQ_PUBLIC_KEY, NQ_CENTRAL_URL, NQ_PROJECT_VERSION,
-# NQ_HOST_TYPE. Opcionais: QACS_TIER (500|2000|10000|50000), QACS_CWMP_PORT, QACS_DOMAIN + QACS_ACME_EMAIL (HTTPS).
+# NQ_HOST_TYPE. QACS_IMAGE_TAR: imagem já baixada (docker save | gzip), usada no lugar do registro. Opcionais: QACS_TIER (500|2000|10000|50000), QACS_CWMP_PORT, QACS_DOMAIN + QACS_ACME_EMAIL (HTTPS).
 #
 # Saída com marcadores ::step:: ::info:: ::ok:: ::error:: ::check:: (01 §6). Códigos: 0 ok · 1 falha (com volta
 # feita) · 2 incompatível, nada alterado · 143 interrompido.
@@ -22,7 +22,6 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ACTION="${1:-${NQ_ACTION:-}}"
 DIR="${NQ_DIR:-/opt/quasaracs}"
 DIR="${DIR%/}"
-PANEL_PORT="${NQ_PORT:-0}"; [[ "$PANEL_PORT" =~ ^[0-9]+$ && "$PANEL_PORT" -gt 0 ]] || PANEL_PORT=8090
 PROJECT="qacs-$(basename "$DIR" | tr -c 'a-zA-Z0-9_\n-' '-' | tr 'A-Z' 'a-z')"
 export COMPOSE_PROJECT_NAME="$PROJECT"
 ON_FAIL=""
@@ -70,6 +69,12 @@ envset() { # grava/atualiza KEY=valor no .env sem imprimir o valor
     printf '%s=%s\n' "$k" "$v" >>"$f"
   fi
 }
+# porta do painel: a do cadastro; sem ela, a que já está em uso; senão 8090
+PANEL_PORT="${NQ_PORT:-0}"
+[[ "$PANEL_PORT" =~ ^[0-9]+$ && "$PANEL_PORT" -gt 0 ]] || PANEL_PORT="$(envget QACS_PANEL_PORT)"
+PANEL_PORT="${PANEL_PORT:-8090}"
+PKG_VERSION="$(cat "$HERE/VERSION" 2>/dev/null || true)"
+PKG_VERSION="${PKG_VERSION:-${NQ_PROJECT_VERSION:-${NQ_IMAGE_TAG:-?}}}"
 rand() { tr -dc 'A-Za-z0-9' </dev/urandom | head -c "${1:-32}" || true; }
 
 # ---------------------------------------------------------------- verificações
@@ -135,6 +140,25 @@ run_checks() {
   return $fails
 }
 
+# ---------------------------------------------------------------- estado da atualização (lido pelo painel)
+# atualizacao/estado é só do root (o container monta como leitura); atualizacao/pedido é onde o painel grava o pedido.
+UPD="$DIR/atualizacao"
+update_dirs() {
+  mkdir -p "$UPD/estado" "$UPD/pedido"
+  chown root:root "$UPD" "$UPD/estado"; chmod 755 "$UPD" "$UPD/estado"
+  chown 10001:10001 "$UPD/pedido"; chmod 700 "$UPD/pedido"
+}
+state_begin() {
+  update_dirs
+  if [[ -z "${QACS_PAINEL:-}" ]]; then # pedido pelo painel: o comando quasaracs já começou o registro
+    rm -f "$UPD/estado/resultado"; : >"$UPD/estado/saida.log"; date +%s >"$UPD/estado/inicio"
+  fi
+  echo "$PKG_VERSION" >"$UPD/estado/alvo"
+  chmod 644 "$UPD"/estado/*
+  exec > >(tee -a "$UPD/estado/saida.log") 2>&1
+  trap 'rc=$?; echo $rc >"$UPD/estado/resultado"; chmod 644 "$UPD/estado/resultado"' EXIT
+}
+
 # ---------------------------------------------------------------- etapas
 ensure_docker() {
   if ! command -v docker >/dev/null; then
@@ -158,6 +182,7 @@ write_env() {
   step "Configurando o .env"
   umask 077
   mkdir -p "$DIR" "$DIR/backups"; chmod 700 "$DIR" "$DIR/backups"
+  ( umask 022; update_dirs )
   [[ -n "$(envget POSTGRES_PASSWORD)" ]] || { envset POSTGRES_USER quasaracs; envset POSTGRES_DB quasaracs; envset POSTGRES_PASSWORD "$(rand 32)"; }
   [[ -n "$(envget REDIS_PASSWORD)" ]] || envset REDIS_PASSWORD "$(rand 32)"
   [[ -n "$(envget QACS_SESSION_SECRET)" ]] || envset QACS_SESSION_SECRET "$(rand 48)"
@@ -165,7 +190,7 @@ write_env() {
   [[ -n "$(envget QACS_DATA_KEY)" ]] || envset QACS_DATA_KEY "$(rand 48)"
   envset COMPOSE_PROJECT_NAME "$PROJECT"
   envset QACS_IMAGE "$NQ_IMAGE"
-  envset QACS_VERSION "${NQ_PROJECT_VERSION:-${NQ_IMAGE_TAG:-}}"
+  envset QACS_VERSION "$PKG_VERSION"
   envset QACS_PANEL_PORT "$PANEL_PORT"
   [[ -n "$(envget QACS_CWMP_PORT)" ]] || envset QACS_CWMP_PORT "${QACS_CWMP_PORT:-7547}"
   local t; t=$(tier); envset QACS_TIER "$t"
@@ -184,40 +209,56 @@ write_env() {
 
 copy_files() {
   install -m 644 "$HERE/docker-compose.yml" "$DIR/docker-compose.yml"
-  install -m 755 "$HERE/quasaracs-cli.sh" /usr/local/bin/quasaracs
+  sed "s|:-/opt/quasaracs}|:-$DIR}|" "$HERE/quasaracs-cli.sh" >/usr/local/bin/.quasaracs.novo
+  chmod 755 /usr/local/bin/.quasaracs.novo; mv -f /usr/local/bin/.quasaracs.novo /usr/local/bin/quasaracs
   [[ -f "$HERE/VERSION" ]] && install -m 644 "$HERE/VERSION" "$DIR/VERSION.instalador" || true
 }
 
 pull_images() {
   step "Baixando as imagens"
   local reg="${NQ_REG_HOST:-${NQ_IMAGE%%/*}}" logged=0
+  if [[ -n "${QACS_IMAGE_TAR:-}" ]]; then
+    local loaded img
+    loaded="$(docker load -i "$QACS_IMAGE_TAR" | sed -n 's/^Loaded image: //p' | head -1)"
+    [[ -n "$loaded" ]] || { err "A imagem baixada está corrompida."; return 1; }
+    [[ "$loaded" == "$NQ_IMAGE" ]] || { docker tag "$loaded" "$NQ_IMAGE"; docker rmi "$loaded" >/dev/null 2>&1 || true; }
+    while read -r img; do # banco, fila e proxy: só se a versão nova trocou a imagem deles
+      docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img" || { err "Não consegui baixar $img."; return 1; }
+    done < <(dc config --images | sort -u)
+    ok "Imagem $NQ_IMAGE pronta"
+    return 0
+  fi
   if [[ -n "${NQ_REG_TOKEN:-}" ]]; then
-    printf '%s' "$NQ_REG_TOKEN" | docker login "$reg" -u "${NQ_REG_USER:-token}" --password-stdin >/dev/null 2>&1 \
-      || { err "O registro $reg recusou o token. Confira no projeto da Central o token de leitura (read:packages)."; return 1; }
-    logged=1
+    # token sem permissão de pacotes não impede: a imagem pública baixa sem login
+    if printf '%s' "$NQ_REG_TOKEN" | docker login "$reg" -u "${NQ_REG_USER:-token}" --password-stdin >/dev/null 2>&1; then logged=1
+    else info "O registro $reg recusou o token: tentando sem login."; fi
   fi
   local i rc=1
   for i in 1 2 3; do
-    if dc pull "$@" >/tmp/qacs-pull.log 2>&1; then rc=0; grep -v -i password /tmp/qacs-pull.log || true; break; fi
-    grep -v -i password /tmp/qacs-pull.log | tail -5 || true
-    info "Tentativa $i de baixar falhou; tentando de novo em 10 s."
-    sleep 10
+    if dc pull "$@" >/tmp/qacs-pull.log 2>&1; then rc=0; grep -E ' (Pulled|Error)' /tmp/qacs-pull.log || true; break; fi
+    grep -v -i -E 'password|Downloading|Extracting' /tmp/qacs-pull.log | tail -5 || true
+    if (( logged )); then docker logout "$reg" >/dev/null 2>&1 || true; logged=0; info "Falhou com o token; tentando sem login."; continue; fi
+    (( i < 3 )) && { info "Tentativa $i de baixar falhou; tentando de novo em 10 s."; sleep 10; }
   done
   (( logged )) && docker logout "$reg" >/dev/null 2>&1 || true
-  [[ $rc -eq 0 ]] || { err "Não consegui baixar $NQ_IMAGE (sem acesso ao registro ou imagem ainda não gerada pelo GitHub Actions)."; return 1; }
+  [[ $rc -eq 0 ]] || { err "Não consegui baixar $NQ_IMAGE (imagem ainda não gerada pelo GitHub Actions, sem internet, ou imagem privada e token sem read:packages)."; return 1; }
 }
 
 wait_health() {
   step "Aguardando o sistema responder"
-  local i
+  local i why="O sistema não respondeu em 3 minutos"
   for i in $(seq 1 90); do
-    if curl -fsS --max-time 3 "http://127.0.0.1:$PANEL_PORT/api/v1/health" >/dev/null 2>&1; then
+    if curl -fsS --max-time 3 "http://127.0.0.1:$PANEL_PORT/api/health" >/dev/null 2>&1 \
+      && dc exec -T cwmp quasaracs healthcheck >/dev/null 2>&1 && [[ -n "$(dc ps --status running -q worker 2>/dev/null)" ]]; then
+      ok "Porta CWMP (CPEs) e gravação no banco funcionando"
       ok "Painel respondendo em http://$(hostname -I 2>/dev/null | awk '{print $1}'):$PANEL_PORT"
       return 0
     fi
+    # caindo em ciclo: não adianta esperar os 3 minutos
+    if dc ps -aq api cwmp worker 2>/dev/null | xargs -r docker inspect -f '{{.RestartCount}}' 2>/dev/null | awk '$1>=8{f=1} END{exit !f}'; then why="O sistema está caindo ao iniciar"; break; fi
     sleep 2
   done
-  err "O sistema não respondeu em 3 minutos. Últimas linhas:"
+  err "$why. Últimas linhas:"
   dc logs --tail 30 api cwmp worker 2>&1 | sed -E 's/(PASSWORD|SECRET|KEY|TOKEN)=[^ ]+/\1=••••/g' || true
   return 1
 }
@@ -257,6 +298,46 @@ UNIT
   systemctl daemon-reload && systemctl enable --now quasaracs-backup.timer >/dev/null 2>&1 || true
 }
 
+# Atualização pelo painel: o systemd vigia a pasta de pedidos e chama o comando quasaracs (sem systemd: cron de 1 min).
+install_update_agent() {
+  if ! command -v systemctl >/dev/null || [[ ! -d /run/systemd/system ]]; then
+    echo "* * * * * root /usr/local/bin/quasaracs painel-atualizar >/dev/null 2>&1" >/etc/cron.d/quasaracs-atualizar
+  else
+    cat >/etc/systemd/system/quasaracs-update.service <<UNIT
+[Unit]
+Description=QuasarACS - atualização pedida no painel
+[Service]
+Type=oneshot
+Environment=QACS_DIR=$DIR
+Environment=HOME=/root
+# o resultado vai para atualizacao/estado: uma volta automática não deixa o serviço marcado como falho
+ExecStart=-/usr/local/bin/quasaracs painel-atualizar
+TimeoutStartSec=45min
+UNIT
+    cat >/etc/systemd/system/quasaracs-update.path <<UNIT
+[Unit]
+Description=QuasarACS - espera pedidos de atualização do painel
+[Path]
+PathExists=$UPD/pedido/pedido
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --now quasaracs-update.path >/dev/null 2>&1 || { info "Atualização pelo painel desligada (o systemd recusou o serviço). A Central continua atualizando."; return 0; }
+  fi
+  echo 1 >"$UPD/estado/agente"; chmod 644 "$UPD/estado/agente"
+}
+
+# guarda só a imagem em uso e a anterior
+clean_images() {
+  local cur prev repo img
+  cur="$(envget QACS_IMAGE)"; prev="$(envget QACS_PREV_IMAGE)"; repo="${cur%:*}"
+  while read -r img; do
+    [[ "$img" == "$cur" || "$img" == "$prev" ]] || docker rmi "$img" >/dev/null 2>&1 || true
+  done < <(docker images "$repo" --format '{{.Repository}}:{{.Tag}}')
+  docker image prune -f >/dev/null 2>&1 || true
+}
+
 # ---------------------------------------------------------------- ações
 do_install() {
   step "Verificando a compatibilidade"
@@ -278,8 +359,10 @@ do_install() {
   wait_health
   step "Finalizando"
   install_backup_timer
+  install_update_agent
   if [[ "$(dc logs api 2>&1)" == *'licença: BLOQUEADA'* ]]; then info "A Central bloqueou a licença: o painel mostra a tela de bloqueio (as CPEs continuam atendidas)."; fi
-  ok "Instalação concluída — versão $(envget QACS_VERSION). Abra o painel para criar o primeiro administrador."
+  if (( reinstall )); then ok "Reinstalado — versão $(envget QACS_VERSION), com os dados mantidos."
+  else ok "Instalação concluída — versão $(envget QACS_VERSION). Abra o painel para criar o primeiro administrador."; fi
 }
 
 rollback_update() {
@@ -297,6 +380,7 @@ rollback_update() {
     dc up -d --pull never cwmp api worker || true
     wait_health || err "Rollback falhou. Backup do banco: $BACKUP_FILE"
   fi
+  step "Conclusão"
   err "A atualização falhou e o sistema voltou para $(envget QACS_VERSION)."
 }
 
@@ -306,11 +390,13 @@ do_update() {
   ensure_docker
   guard_project
   local from; from="$(envget QACS_VERSION)"
-  step "Atualizando de ${from:-?} para ${NQ_PROJECT_VERSION:-${NQ_IMAGE_TAG:-?}}"
+  state_begin
+  step "Atualizando de ${from:-?} para $PKG_VERSION"
+  [[ -z "${NQ_PROJECT_VERSION:-}" || "$NQ_PROJECT_VERSION" == "$PKG_VERSION" ]] || info "Na Central esta versão é a $NQ_PROJECT_VERSION."
   local free_gb; free_gb=$(df -BG --output=avail /var/lib/docker 2>/dev/null | tail -1 | tr -dc 0-9)
   if (( ${free_gb:-0} < 3 )); then docker image prune -f >/dev/null 2>&1 || true; fi
   step "Backup do banco antes de atualizar"
-  BACKUP_FILE="$(backup_db "antes-de-${NQ_PROJECT_VERSION:-update}")" || { err "Backup do banco falhou: atualização cancelada (nada foi alterado)."; exit 1; }
+  BACKUP_FILE="$(backup_db "antes-de-$PKG_VERSION")" || { err "Backup do banco falhou: atualização cancelada (nada foi alterado)."; exit 1; }
   ok "Backup: $BACKUP_FILE"
   envset QACS_PREV_IMAGE "$(envget QACS_IMAGE)"; envset QACS_PREV_VERSION "$from"
   cp -f "$DIR/docker-compose.yml" "$DIR/docker-compose.yml.anterior"
@@ -323,8 +409,10 @@ do_update() {
   dc up -d --pull never --remove-orphans
   wait_health
   ON_FAIL=""
-  docker image prune -f >/dev/null 2>&1 || true
+  step "Finalizando"
+  clean_images
   install_backup_timer
+  install_update_agent
   ok "Atualizado para $(envget QACS_VERSION) (anterior guardada: ${from:-?})"
 }
 
@@ -332,10 +420,11 @@ do_status() {
   [[ -f "$DIR/.env" ]] || { info "Não instalado em $DIR."; exit 0; }
   echo "Versão: $(envget QACS_VERSION)  Imagem: $(envget QACS_IMAGE)  Faixa: $(envget QACS_TIER) CPEs"
   dc ps -a
-  curl -fsS --max-time 3 "http://127.0.0.1:$(envget QACS_PANEL_PORT)/api/v1/health" && echo || echo "painel sem resposta"
+  curl -fsS --max-time 3 "http://127.0.0.1:$(envget QACS_PANEL_PORT)/api/health" && echo || echo "painel sem resposta"
 }
 
-exec 9>"/run/lock/$PROJECT.lock" 2>/dev/null || exec 9>"/tmp/$PROJECT.lock"
+LOCKDIR=/run/lock; [[ -w "$LOCKDIR" ]] || LOCKDIR=/tmp
+exec 9>"$LOCKDIR/$PROJECT.lock"
 flock -w 600 9 || { err "Outra operação do QuasarACS está rodando neste servidor."; exit 1; }
 
 case "$ACTION" in

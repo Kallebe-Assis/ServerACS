@@ -1,7 +1,8 @@
 # QuasarACS — imagem Docker + pacote do instalador (padrão "VM com Docker" da Central NQ).
 #
 #   push na main     → ghcr.io/<dono>/serveracs:latest e :<sha7>  +  Release build-<sha7> (pré-lançamento) com
-#                      quasaracs-<versão>-installer.tar.gz
+#                      quasaracs-<versão>-installer.tar.gz e quasaracs-<versão>-image.tar.gz
+#                      versão = VERSION (0.3) + nº de commits: cada commit é uma versão (0.3.12, 0.3.13…)
 #   tag v*           → ghcr.io/<dono>/serveracs:<versão sem v>     +  Release da tag
 #   manual           → Actions → "Pacote" → Run workflow
 #
@@ -24,7 +25,7 @@ permissions:
   packages: write
 
 concurrency:
-  group: pacote-${{ github.ref }}
+  group: pacote-${{ github.sha }} # cada push gera a versão dele, mesmo com outro push logo depois
   cancel-in-progress: false
 
 jobs:
@@ -54,13 +55,19 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       short: ${{ steps.v.outputs.short }}
+      image: ${{ steps.v.outputs.image }}
+      version: ${{ steps.v.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 } # o número da versão é a quantidade de commits
       - id: v
         run: |
           echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"; else echo "version=$(cat VERSION)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"; fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"; else echo "version=$(bash scripts/version.sh)" >> "$GITHUB_OUTPUT"; fi
+      - id: latest # só o commit mais novo da main leva a tag latest
+        run: |
+          if [[ "$GITHUB_REF" == refs/heads/main && "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]]; then echo "tag=${{ steps.v.outputs.image }}:latest" >> "$GITHUB_OUTPUT"; fi
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -74,7 +81,7 @@ jobs:
           push: true
           tags: |
             ${{ steps.v.outputs.image }}:${{ steps.v.outputs.short }}
-            ${{ startsWith(github.ref, 'refs/tags/v') && format('{0}:{1}', steps.v.outputs.image, steps.v.outputs.version) || format('{0}:latest', steps.v.outputs.image) }}
+            ${{ startsWith(github.ref, 'refs/tags/v') && format('{0}:{1}', steps.v.outputs.image, steps.v.outputs.version) || steps.latest.outputs.tag }}
           build-args: |
             VERSION=${{ steps.v.outputs.version }}
             GIT_COMMIT=${{ github.sha }}
@@ -88,23 +95,39 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - name: Gerar o pacote do instalador
+        env:
+          QACS_BUILD_VERSION: ${{ needs.imagem.outputs.version }}
         run: bash scripts/build-installer.sh
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Anexar a imagem (atualização pelo painel, sem depender do registro)
+        env:
+          IMAGE: ${{ needs.imagem.outputs.image }}:${{ needs.imagem.outputs.short }}
+          VER: ${{ needs.imagem.outputs.version }}
+        run: |
+          set -euo pipefail
+          docker pull -q "$IMAGE"
+          docker save "$IMAGE" | gzip -9 > "release/quasaracs-$VER-image.tar.gz"
       - name: Publicar na Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          PKG="$(ls release/*.tar.gz | head -1)"
+          VER="${{ needs.imagem.outputs.version }}"
           SHORT="${GITHUB_SHA::7}"
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             TAG="$GITHUB_REF_NAME"; TITLE="QuasarACS $TAG"; EXTRA="--latest"
           else
-            TAG="build-$SHORT"; TITLE="Build $SHORT"; EXTRA="--prerelease"
+            TAG="build-$SHORT"; TITLE="QuasarACS $VER ($SHORT)"; EXTRA="--prerelease"
           fi
           git log -1 --pretty=%B > notas.txt
           gh release delete "$TAG" --yes --cleanup-tag >/dev/null 2>&1 || true
-          gh release create "$TAG" "$PKG" --target "$GITHUB_SHA" --title "$TITLE" --notes-file notas.txt $EXTRA
+          gh release create "$TAG" "release/quasaracs-$VER-installer.tar.gz" "release/quasaracs-$VER-image.tar.gz" --target "$GITHUB_SHA" --title "$TITLE" --notes-file notas.txt $EXTRA
       - name: Apagar builds antigas (fica com as 10 últimas)
         env:
           GH_TOKEN: ${{ github.token }}

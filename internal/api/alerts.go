@@ -141,7 +141,7 @@ func (s *Server) bulkSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	cond, args := cpeFilter(strings.TrimSpace(in.Q), in.Status)
+	cond, args := cpeFilter(strings.TrimSpace(in.Q), in.Status, userOf(r).ID)
 	var total int64
 	if err := s.St.DB.QueryRow(ctx, `SELECT count(*) FROM cpes c LEFT JOIN subscribers sb ON sb.id=c.subscriber_id WHERE `+cond, args...).Scan(&total); err != nil {
 		logErr("bulkSync", err)

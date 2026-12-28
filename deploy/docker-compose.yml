@@ -35,6 +35,7 @@ services:
     environment:
       <<: *qacs-env
       QACS_ROLE: cwmp
+      QACS_CWMP_MAX_SESSIONS: ${QACS_CWMP_MAX_SESSIONS:-}
     ports:
       - "${QACS_CWMP_BIND:-0.0.0.0}:${QACS_CWMP_PORT:-7547}:7547"
 
@@ -43,10 +44,16 @@ services:
     environment:
       <<: *qacs-env
       QACS_ROLE: api
+      QACS_UPDATE_DIR: /var/lib/quasaracs-update
+      QACS_UPDATE_REPO: ${QACS_UPDATE_REPO:-Kallebe-Assis/ServerACS}
+      QACS_GITHUB_API: ${QACS_GITHUB_API:-}
     ports:
       - "${QACS_PANEL_BIND:-0.0.0.0}:${QACS_PANEL_PORT:-8090}:8090"
     volumes:
       - data:/var/lib/quasaracs
+      # atualização pelo painel: ele só grava o pedido; o estado é gravado pelo servidor
+      - ./atualizacao/pedido:/var/lib/quasaracs-update/pedido
+      - ./atualizacao/estado:/var/lib/quasaracs-update/estado:ro
 
   worker:
     <<: *qacs
