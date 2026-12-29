@@ -8,7 +8,12 @@ const I = {
   dots: icon('<path d="M12 5h.01M12 12h.01M12 19h.01" stroke-width="3"/>'), close: icon('<path d="M6 6l12 12M18 6L6 18"/>'),
   ok: icon('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 21), bad: icon('<path d="M12 6v7.5M12 18h.01"/>', 21), up: icon('<path d="M12 19V6M6 11.5l6-6 6 6"/>', 21), arrow: icon('<path d="M5 12h14M13 6l6 6-6 6"/>', 20),
 };
-const LOGO = '<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M8 19a11 11 0 0 1 16 0M12 22.5a5.6 5.6 0 0 1 8 0" fill="none" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round"/><circle cx="16" cy="9.5" r="2.6" fill="currentColor"/></svg>';
+const LOGO = '<img src="/logo-64.png" width="32" height="32" alt=""><span class="word">Quasar<b>ACS</b></span>';
+// Defeito no próprio painel (não é resposta do servidor): a pessoa vê uma frase útil e o detalhe fica no console.
+function friendly(e) {
+  if (e instanceof TypeError || e instanceof ReferenceError || e instanceof RangeError || e instanceof SyntaxError || !e || !e.message) { console.error(e); return 'O painel encontrou um erro inesperado nesta tela. Recarregue a página; se continuar, avise quem cuida do sistema.'; }
+  return e.message;
+}
 const tip = (text, left) => `<span class="tip ${left ? 'left' : ''}" tabindex="0" aria-label="${esc(text)}">${I.info}<span role="tooltip">${esc(text)}</span></span>`;
 
 // ---------- Botão vira progresso: mostra o andamento e termina em sucesso ou erro. Devolve o erro (ou null) ----------
@@ -17,7 +22,7 @@ async function busy(btn, fn, okText = 'Pronto') {
   const html = btn.innerHTML, w = btn.offsetWidth;
   btn.dataset.busy = '1'; btn.style.minWidth = w + 'px'; btn.classList.add('going');
   let err = null;
-  try { await fn(); } catch (e) { err = e; }
+  try { await fn(); } catch (e) { err = e; if (friendly(e) !== e.message) err = new Error(friendly(e)); }
   btn.classList.remove('going'); btn.classList.add(err ? 'failed' : 'done'); btn.textContent = err ? 'Não deu certo' : okText;
   setTimeout(() => { btn.innerHTML = html; btn.classList.remove('failed', 'done'); btn.style.minWidth = ''; delete btn.dataset.busy; }, 1500);
   if (!err) await wait(650); // dá tempo de ver o resultado antes de a tela se redesenhar
@@ -94,13 +99,20 @@ const bones = n => `<div class="card flush" role="status" aria-label="Carregando
 const skeleton = title => `<div class="head"><h2>${esc(title)}</h2></div>${bones(6)}`;
 function reveal(el) { el.classList.remove('reveal'); void el.offsetWidth; el.classList.add('reveal'); setTimeout(() => el.classList.remove('reveal'), 600); }
 
+// Números que sobem até o valor na primeira vez que a tela abre. O valor certo já está no HTML; isto é só o movimento.
+function countUp(el) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches || document.hidden) return;
+  el.querySelectorAll('[data-n]').forEach(x => { const n = +x.dataset.n, end = x.textContent; if (!(n > 9)) return; const t0 = performance.now(), ms = 500;
+    const step = t => { const k = Math.min(1, (t - t0) / ms); if (!x.isConnected) return; x.textContent = k < 1 ? Math.round(n * (1 - (1 - k) ** 3)).toLocaleString('pt-BR') : end; if (k < 1) requestAnimationFrame(step); };
+    requestAnimationFrame(step); setTimeout(() => { x.textContent = end; }, ms + 200); });
+}
 const empty = (title, text, action = '') => `<div class="empty"><b>${esc(title)}</b>${text ? `<div class="muted">${esc(text)}</div>` : ''}${action}</div>`;
 
 // ---------- Aviso curto no rodapé, para ações pedidas num menu (que some ao clicar) ----------
 function toast(text, bad) {
   document.querySelectorAll('.toast').forEach(x => x.remove());
   const t = document.createElement('div'); t.className = 'toast' + (bad ? ' bad' : ''); t.setAttribute('role', bad ? 'alert' : 'status'); t.textContent = text;
-  document.body.append(t); t.onclick = () => t.remove(); setTimeout(() => t.remove(), bad ? 9000 : 6000);
+  document.body.append(t); t.onclick = () => t.remove(); setTimeout(() => { t.classList.add('bye'); setTimeout(() => t.remove(), 200); }, bad ? 9000 : 6000);
 }
 
 // ---------- Atualizar sozinho enquanto a tela está aberta e em uso. ms = 0 desliga ----------
@@ -109,11 +121,12 @@ let touched = Date.now();
 ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'].forEach(n => document.addEventListener(n, () => { touched = Date.now(); }, { passive: true, capture: true }));
 function every(el, ms, fn) {
   clearInterval(el.timer); if (!ms) return;
-  let on = false;
+  let on = false, bad = 0, good = Date.now();
+  const stale = text => { const s = document.getElementById('stale'); if (s && el.isConnected) s.innerHTML = text ? `<div class="banner bad">${esc(text)}</div>` : ''; };
   const t = el.timer = setInterval(async () => {
     if (!el.isConnected) return clearInterval(t);
     if (on || document.hidden || NOTICE.down || Date.now() - touched > 18e5 || document.querySelector('.menu, dialog[open]')) return;
-    on = true; try { await fn(); } catch (_) { /* a próxima volta tenta de novo */ } on = false;
+    on = true; try { await fn(); good = Date.now(); if (bad > 1) stale(''); bad = 0; } catch (e) { if (e.message !== 'auth' && ++bad === 2) stale(`Esta tela parou de atualizar às ${new Date(good).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}: ${friendly(e)} Ela volta sozinha.`); } on = false;
   }, ms);
 }
 

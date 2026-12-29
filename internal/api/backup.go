@@ -66,13 +66,13 @@ func (s *Server) putBackupS3(w http.ResponseWriter, r *http.Request) {
 		store.KeyS3Bucket: in.Bucket, store.KeyS3Prefix: in.Prefix, store.KeyS3AccessKey: strings.TrimSpace(in.AccessKey),
 		store.KeyS3KeepDays: strconv.Itoa(in.KeepDays), store.KeyBackupNoMetric: b[in.SkipMetrics],
 	} {
-		_ = s.St.Set(ctx, k, v)
+		must(s.St.Set(ctx, k, v))
 	}
 	if in.Secret != nil && *in.Secret != "" {
-		_ = s.St.SetSecret(ctx, store.KeyS3Secret, strings.TrimSpace(*in.Secret))
+		must(s.St.SetSecret(ctx, store.KeyS3Secret, strings.TrimSpace(*in.Secret)))
 	}
 	if in.Enabled && s.St.GetSecret(ctx, store.KeyS3Secret) == "" {
-		_ = s.St.Set(ctx, store.KeyS3Enabled, "0")
+		must(s.St.Set(ctx, store.KeyS3Enabled, "0"))
 		fail(w, 400, "bad_request", "Informe o segredo da chave de acesso.")
 		return
 	}

@@ -115,10 +115,15 @@ chama as CPEs (Connection Request) quando alguém pede uma ação.
 
 ## 4. Como é usar a interface
 
-- **Menu lateral** com as telas que o seu perfil pode ver. Embaixo: seu nome, seu perfil e **Sair**.
+- **Menu lateral** com as telas que o seu perfil pode ver. Embaixo: seu nome (abre **Minha conta**), o
+  tema e **Sair**. Trocar de tela só troca o miolo; o menu fica parado.
+- **Busca rápida** (`Ctrl K` ou o campo no menu): acha telas e CPEs por serial, login, assinante, MAC, IP ou modelo.
+- **Claro, escuro ou automático** (segue o computador). A escolha fica na conta do usuário e vale em qualquer navegador;
+  antes de entrar, fica no navegador (`theme.js`, que roda antes de a página aparecer).
 - No celular o menu abre pelo botão no topo e cada linha de tabela vira um bloco, sem rolagem para o lado.
-- Visual do padrão dos painéis Origem (v1.1.0): tema escuro neutro com uma cor de destaque; cor de estado só no que
-  pede atenção. HTML, CSS e JavaScript ficam dentro do binário (`ui.js` = peças comuns; `app.js` = telas).
+- Visual do padrão dos painéis Origem (v1.1.0): tons neutros com uma cor de destaque (o azul da logo); cor de estado só no que
+  pede atenção. HTML, CSS e JavaScript ficam dentro do binário (`ui.js` = peças comuns; `app.js` = telas;
+  `logo-256.png` e `logo-64.png` = símbolo com fundo transparente). Cores só pelas variáveis do topo do `app.css`.
 - **Janelas** ocupam 75% da tela, com os dados em colunas; confirmações são pequenas e dizem o que vai acontecer.
 - **Segurar para confirmar** nas ações delicadas (reiniciar CPE, gerar senha nova do ACS, desativar usuário, zerar 2FA,
   apagar CPE ou driver, remover token, restaurar backup): só acontece quando a barra enche; soltar antes cancela.
@@ -127,7 +132,7 @@ chama as CPEs (Connection Request) quando alguém pede uma ação.
 - **Atualiza sozinho**: Painel, CPEs, Alertas e a tela da CPE a cada 30 s, Sistema a cada 15 s e Adoção a cada 5 s. Para
   depois de 30 minutos sem ninguém mexer, para uma tela esquecida não manter a sessão aberta.
 - Eventos, auditoria e resultados de ações aparecem em português, sem código nem JSON. Se uma tela não carrega, ela diz
-  o motivo e tem **Tentar de novo**.
+  o motivo e tem **Tentar de novo**; se para de se atualizar, avisa desde que horas. Ver [§12.5](#125-tratamento-de-erros).
 - **Coração** na lista e na tela da CPE marca favoritas (de cada usuário; filtro *Favoritas*).
 - **Aviso no topo, para todos os logados:** enquanto o servidor atualiza, as alterações ficam pausadas e só a leitura
   continua. "Sem conexão" só aparece quando o servidor realmente não responde.
@@ -150,12 +155,15 @@ já foi feita".
 
 ### 5.2 Entrar
 E-mail e senha. Se o usuário tem 2FA ligado, aparece o campo do **código do autenticador**. Limite de 10 tentativas
-a cada 10 minutos por IP. Mensagem igual para e-mail inexistente e senha errada.
+a cada 10 minutos por IP. Mensagem igual para e-mail inexistente e senha errada. Avisa se o
+Caps Lock está ligado e tem **Mostrar** na senha. Se a sessão terminou com o painel aberto, a tela diz isso e, depois de
+entrar, volta para onde a pessoa estava.
 
 ### 5.3 Painel (`/`)
 Números do parque: **CPEs**, **Online** (inclui as de sinal crítico), **Sinal crítico**, **Offline**, **Sem
 vínculo**, **Alertas abertos**, **Informes por minuto** e **Na fila** (mensagens esperando o worker). Cada número abre a
-lista correspondente. Abaixo, os 8 alertas mais importantes e **Por fabricante** (10 maiores, sem diferenciar maiúsculas;
+lista correspondente. Abaixo, os 8 alertas mais importantes, **Sinal das CPEs online** (bom, atenção,
+crítico e sem leitura, pelos limites da Adoção) e **Por fabricante** (10 maiores, sem diferenciar maiúsculas;
 clicar filtra a lista). Sem nenhuma CPE ainda, mostra um aviso que leva para **Adoção**.
 
 ### 5.4 CPEs (`/cpes`)
@@ -168,6 +176,8 @@ assinante, sinal RX, IP do último informe, último informe.
 - **Ordenar**: clicar no título da coluna (cresce, decresce, volta ao padrão).
 - Busca, filtro, ordem e página ficam no endereço: dá para salvar o link, e **← CPEs** volta para a mesma lista.
 - Clicar na linha abre os detalhes. O **⋮** tem sincronizar, ping, traceroute, copiar serial, vincular, reiniciar e apagar.
+- **Baixar planilha**: CSV (separado por ponto e vírgula, abre no Excel) com todas as CPEs da busca, filtro e ordem
+  atuais. Fica na auditoria.
 - **Sincronizar a lista** (com `cpes.sync`): pede "Sincronizar agora" para todas as CPEs da busca e do filtro atuais,
   até 500 por vez. CPE que já tem uma sincronização esperando não ganha outra. As que têm credenciais de Connection
   Request são chamadas em segundo plano (5 ao mesmo tempo, cerca de 10 por segundo); as outras sincronizam no
@@ -214,7 +224,7 @@ Alertas abertos da CPE também aparecem no topo. Abas:
 | Aba | Conteúdo |
 |---|---|
 | *(sempre visível)* | Sinal RX, temperatura, tempo do PPPoE, tempo ligada, clientes no Wi-Fi e último informe |
-| **Geral** | *Conexão:* assinante e origem do vínculo, PPPoE e estado, IP WAN, IPv6, IP do informe, MAC WAN, sinal TX. *Equipamento:* firmware, hardware, modelo de dados, driver, CPU e memória. *Wi-Fi:* cada rede com banda, canal e clientes. *Conversa com o ACS:* último informe, intervalo, credenciais de Connection Request e primeiro informe |
+| **Geral** | *Conexão:* assinante e origem do vínculo, PPPoE e estado, IP WAN, IPv6, IP do informe, MAC WAN, sinal TX. *Equipamento:* firmware, hardware, modelo de dados, driver, CPU e memória. *Wi-Fi:* cada rede com banda, canal e clientes. *Conversa com o ACS:* último informe, intervalo, credenciais de Connection Request e primeiro informe. *Anotações:* texto livre de até 2000 letras (local, contato, avisos), editado por quem tem `cpes.link` |
 | **Histórico** | Gráficos de sinal RX, temperatura, dispositivos ativos e CPU em 24 horas, 7 dias ou 30 dias, com escala, horários e o valor de cada ponto ao passar o mouse ou tocar. Período sem leitura fica em branco |
 | **Dispositivos** | Hosts da LAN e do Wi-Fi: ativo, nome, MAC, IP, interface, visto pela última vez |
 | **Ações** | Últimas 50 ações: tipo e destino, situação (na fila, rodando, concluída, falhou, venceu), quem pediu, quando e o resultado |
@@ -326,14 +336,19 @@ LAN e auditoria. Mostra a estimativa de disco por dia de histórico. A limpeza r
 - O repositório é o do `.env` (`QACS_UPDATE_REPO`); não dá para trocar pelo painel, de propósito.
 
 ### 5.10 Sistema (`/sistema`)
-Versão e commit, última migração do banco, porta CWMP (e se tem HTTPS), faixa de CPEs, informes por minuto, fila e
+Versão e commit, se o banco de dados e a fila respondem, última migração do banco, porta CWMP (e se tem HTTPS), faixa de CPEs, informes por minuto, fila e
 disco usado. Cartão **Licença**: situação, cliente, plano, último contato com a Central, validade e último erro.
 **Verificar agora** (com `settings.manage`) faz um check-in na hora.
 
 ### 5.11 Minha conta (`/conta`)
-**Trocar senha** (pede a atual) e **Verificação em duas etapas**: *Ligar* mostra a chave para o aplicativo
-autenticador (Google Authenticator, Authy, Microsoft Authenticator) e pede um código para confirmar; *Desligar* pede
-um código atual.
+Quatro abas:
+
+- **Meus dados**: mudar o próprio nome, aparência (automática, clara, escura) e o que o seu perfil pode fazer.
+- **Segurança**: **Trocar senha** (pede a atual e encerra as outras sessões) e **Verificação em duas etapas**: *Ligar*
+  mostra um QR code e a chave para o aplicativo autenticador (Google Authenticator, Authy, Microsoft Authenticator) e
+  pede um código para confirmar; *Desligar* pede um código atual e não é possível se o perfil exige 2FA.
+- **Sessões**: aparelhos conectados, IP, entrada e último uso, com **Encerrar** em cada um e **Encerrar as outras**.
+- **Atividade**: as suas 30 ações mais recentes.
 
 ### 5.12 Modo Campo (`/campo`) — `field.use`
 Tela para o celular do técnico. Um campo de busca (mínimo 4 caracteres): **serial da etiqueta**, **login PPPoE** ou
@@ -540,6 +555,8 @@ homologados **com CPEs reais na bancada**: os caminhos de fabricante não foram 
 | `audit.view` | Auditoria | ✔ | ✔ | | | |
 
 As permissões de cada perfil são ajustadas em Usuários → Perfis (ou `PUT /api/v1/roles/{id}`), e o perfil pode exigir 2FA.
+Quem é de um perfil que exige e ainda não ligou só consegue abrir **Minha conta → Segurança**; o resto do painel e da API
+responde `2fa_required` até ligar.
 O **Administrador** sempre tem todas (ninguém fica trancado para fora).
 
 ### 12.2 Login e sessão
@@ -558,7 +575,20 @@ Senhas com bcrypt (custo 12, 8 a 72 caracteres). Sessão em cookie `qacs_session
 ### 12.4 Auditoria
 Registra login (certo e errado), primeiro administrador, troca de senha, 2FA, criação e alteração de usuários e
 perfis, cada ação pedida numa CPE, vínculo manual, exclusão de CPE, importação e exclusão de drivers, mudanças nas
-configurações do ACS (sem a senha), pedidos de atualização, troca do token do GitHub e cada gravação feita nas CPEs. Guarda 30 dias.
+configurações do ACS (sem a senha), pedidos de atualização, troca do token do GitHub, planilhas baixadas, anotações, sessões encerradas e cada gravação feita nas CPEs. Guarda 30 dias.
+
+### 12.5 Tratamento de erros
+| Situação | O que o usuário vê |
+|---|---|
+| Servidor não responde | Faixa no topo na segunda falha seguida; volta sozinha. Pedido que passa de 90 s é interrompido com aviso |
+| Banco de dados parado | "O banco de dados não respondeu" (503), nunca a tela de login nem a de configuração inicial. Ao abrir, o painel tenta de novo a cada 10 s |
+| Uma gravação falhou | "O banco de dados não confirmou a alteração" (`not_saved`), nunca um "Salvo" falso (`internal/api/errors.go`: `must`, `mustExec`) |
+| Defeito no servidor | Mensagem clara (`internal`); o detalhe técnico vai só para o log |
+| Defeito na própria tela | Aviso para recarregar; o detalhe fica no console do navegador |
+| Tela parou de se atualizar | Faixa com a hora da última atualização; some quando volta |
+| Sessão terminou | Aviso na tela de entrada e volta para a mesma tela |
+| Endereço errado ou sem permissão | Página própria, dizendo qual permissão falta |
+| Arquivo não chegou inteiro | Aviso; o navegador não guarda pela metade |
 
 ---
 
@@ -1025,11 +1055,13 @@ para cadastrar em qualquer monitor: `http://<ip>:8090/api/health`.
 | `GET /license/status` | livre | Situação da licença |
 | `POST /setup` | licença | Primeiro administrador + credenciais ACS |
 | `POST /auth/login`, `/auth/logout` | licença | Entrar e sair |
-| `GET /auth/me` · `POST /auth/password` | logado | Usuário atual · trocar senha |
+| `GET /auth/me` · `PUT /auth/me` `{name, theme}` · `POST /auth/password` | logado | Usuário atual · mudar nome e aparência · trocar senha |
+| `GET /auth/profile` · `DELETE /auth/sessions/{id}` (ou `others`) | logado | Sessões e atividade · encerrar sessão |
 | `POST /auth/2fa/setup`, `/enable`, `/disable` | logado | 2FA |
 | `POST /license/refresh` | `settings.manage` | Check-in agora |
 | `GET /dashboard` | `cpes.view` | Números do Painel |
 | `GET /cpes?q=&status=&sort=&dir=&page=` | `cpes.view` | Lista (`sort`: status, serial, model, pppoe, subscriber, rx, ip, inform; `dir=desc`) |
+| `GET /cpes/export?q=&status=&sort=&dir=` | `cpes.view` | Planilha (CSV) da busca |
 | `GET /cpes/lookup?pppoe=|serial=|mac=` | `cpes.view` | Acha a CPE (link `/abrir`) |
 | `GET /cpes/{id}` · `/metrics?hours=` · `/events` · `/hosts` · `/tasks` | `cpes.view` | Detalhes e abas |
 | `GET /cpes/{id}/params` | `cpes.tree` | Valores padronizados da última coleta |
@@ -1037,6 +1069,7 @@ para cadastrar em qualquer monitor: `http://<ip>:8090/api/health`.
 | `POST /cpes/bulk-sync` `{q, status}` | `cpes.sync` | Sincronizar a lista (até 500; `too_many` acima disso) |
 | `PUT` / `DELETE /cpes/{id}/favorite` | `cpes.view` | Favorita do usuário logado |
 | `PUT /cpes/{id}/link` `{login,name,code}` ou `{auto:true}` | `cpes.link` | Vínculo manual |
+| `PUT /cpes/{id}/notes` `{notes}` | `cpes.link` | Anotações |
 | `DELETE /cpes/{id}` | `cpes.delete` | Apaga a CPE e o histórico |
 | `GET /field/search?q=` | `field.use` | Modo Campo |
 | `GET /alerts?status=open\|closed&type=&cpe=&page=` · `GET /alerts/summary` | `cpes.view` | Alertas · contagem e guarda de disco |
@@ -1100,7 +1133,8 @@ ordem das mensagens no worker.
 
 **Interface (29/12/2026):** telas revistas pelo padrão v1.1.0: Adoção ao vivo com o motivo das recusas, acompanhamento
 das ações até o resultado, ordenação e busca guardadas no endereço, gráficos com leitura por ponto, perfis editáveis,
-apagar CPE, uso no celular. Testado no navegador com 180 CPEs simuladas; falta ver com uma CPE real.
+apagar CPE, uso no celular. Depois: logo, claro e escuro, busca rápida, Minha conta completa (dados, QR code do 2FA,
+sessões, atividade), planilha, anotações, sinal do parque no Painel e o tratamento de erros da §12.5. Testado no navegador com 180 CPEs simuladas; falta ver com uma CPE real.
 
 **Recuperação de falhas (29/12/2026):** plano B e explicação em cada erro de instalar, atualizar e desinstalar;
 `diagnostico`, `reparar` e `restaurar` (§16.11). As falhas foram provocadas no mesmo ambiente

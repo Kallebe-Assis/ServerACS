@@ -66,25 +66,25 @@ func (s *Server) putNetQuasar(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	ctx := r.Context()
-	_ = s.St.Set(ctx, store.KeyNQWebhookURL, in.WebhookURL)
-	_ = s.St.Set(ctx, store.KeyNQPanelURL, strings.TrimRight(in.PanelURL, "/"))
-	_ = s.St.Set(ctx, store.KeyPanelPublicURL, strings.TrimRight(in.PanelPublicURL, "/"))
-	_ = s.St.Set(ctx, store.KeyNQEvents, strings.Join(in.Events, ","))
+	must(s.St.Set(ctx, store.KeyNQWebhookURL, in.WebhookURL))
+	must(s.St.Set(ctx, store.KeyNQPanelURL, strings.TrimRight(in.PanelURL, "/")))
+	must(s.St.Set(ctx, store.KeyPanelPublicURL, strings.TrimRight(in.PanelPublicURL, "/")))
+	must(s.St.Set(ctx, store.KeyNQEvents, strings.Join(in.Events, ",")))
 	shown := ""
 	switch {
 	case in.NewSecret:
 		shown = nqint.NewSecret()
-		_ = s.St.SetSecret(ctx, store.KeyNQSecret, shown)
+		must(s.St.SetSecret(ctx, store.KeyNQSecret, shown))
 	case strings.TrimSpace(in.Secret) != "":
 		if len(strings.TrimSpace(in.Secret)) < 16 {
 			fail(w, 400, "bad_request", "O segredo precisa de pelo menos 16 caracteres.")
 			return
 		}
-		_ = s.St.SetSecret(ctx, store.KeyNQSecret, strings.TrimSpace(in.Secret))
+		must(s.St.SetSecret(ctx, store.KeyNQSecret, strings.TrimSpace(in.Secret)))
 	}
 	if in.WebhookURL != "" && s.St.GetSecret(ctx, store.KeyNQSecret) == "" {
 		shown = nqint.NewSecret()
-		_ = s.St.SetSecret(ctx, store.KeyNQSecret, shown)
+		must(s.St.SetSecret(ctx, store.KeyNQSecret, shown))
 	}
 	s.audit(r, "settings.netquasar", nil, map[string]any{"webhook_url": in.WebhookURL, "panel_url": in.PanelURL,
 		"events": in.Events, "secret_changed": shown != "" || in.Secret != ""}, "success", "")

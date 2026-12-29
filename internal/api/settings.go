@@ -140,7 +140,7 @@ func (s *Server) putSystemSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		_ = s.St.Set(ctx, store.KeyCPENetworks, strings.Join(prefixesString(nets), ", "))
+		must(s.St.Set(ctx, store.KeyCPENetworks, strings.Join(prefixesString(nets), ", ")))
 		s.St.LoadNetworks(ctx, s.Cfg)
 	}
 	if in.PanelAllowedIPs != nil {
@@ -154,7 +154,7 @@ func (s *Server) putSystemSettings(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "lockout", "Seu endereço ("+s.clientIP(r)+") ficaria de fora e você perderia o acesso. Inclua-o na lista.")
 			return
 		}
-		_ = s.St.Set(ctx, store.KeyPanelAllowedIPs, strings.Join(prefixesString(nets), ", "))
+		must(s.St.Set(ctx, store.KeyPanelAllowedIPs, strings.Join(prefixesString(nets), ", ")))
 		s.forgetPanelNets()
 	}
 	keys := map[string]string{"metrics": store.KeyRetMetrics, "events": store.KeyRetEvents, "hosts": store.KeyRetHosts, "audit": store.KeyRetAudit}
@@ -167,7 +167,7 @@ func (s *Server) putSystemSettings(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "bad_request", "Retenção entre "+strconv.Itoa(store.MinRetention)+" e "+strconv.Itoa(store.MaxRetention)+" dias.")
 			return
 		}
-		_ = s.St.Set(ctx, key, strconv.Itoa(v))
+		must(s.St.Set(ctx, key, strconv.Itoa(v)))
 	}
 	s.audit(r, "settings.system", nil, in, "success", "")
 	s.getSystemSettings(w, r)

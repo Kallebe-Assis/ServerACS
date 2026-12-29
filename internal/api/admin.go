@@ -178,30 +178,30 @@ func (s *Server) putACSSettings(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "bad_request", "Usuário ACS: 3 a 64 caracteres, sem espaço, aspas ou dois-pontos.")
 			return
 		}
-		_ = s.St.Set(ctx, store.KeyACSUser, u)
+		must(s.St.Set(ctx, store.KeyACSUser, u))
 	}
 	if in.ACSPublicURL != nil {
-		_ = s.St.Set(ctx, store.KeyACSPublicURL, strings.TrimSpace(*in.ACSPublicURL))
+		must(s.St.Set(ctx, store.KeyACSPublicURL, strings.TrimSpace(*in.ACSPublicURL)))
 	}
 	if in.RegeneratePassword {
-		_ = s.St.SetSecret(ctx, store.KeyACSPass, secret.RandomString(20))
+		must(s.St.SetSecret(ctx, store.KeyACSPass, secret.RandomString(20)))
 	}
 	if in.AllowBasic != nil {
-		_ = s.St.Set(ctx, store.KeyAllowBasic, b2s(*in.AllowBasic))
+		must(s.St.Set(ctx, store.KeyAllowBasic, b2s(*in.AllowBasic)))
 	}
 	if in.ConnReqEnabled != nil {
-		_ = s.St.Set(ctx, store.KeyConnReqEnabled, b2s(*in.ConnReqEnabled))
+		must(s.St.Set(ctx, store.KeyConnReqEnabled, b2s(*in.ConnReqEnabled)))
 	}
 	if in.InformInterval != nil {
-		_ = s.St.Set(ctx, store.KeyInformInterval, strconv.Itoa(*in.InformInterval))
+		must(s.St.Set(ctx, store.KeyInformInterval, strconv.Itoa(*in.InformInterval)))
 		// cada CPE recebe o novo valor (com a variação de ±7%) na próxima sessão
-		_, _ = s.St.DB.Exec(ctx, `UPDATE cpes SET desired_interval_s=0, interval_state='' WHERE interval_state<>'refused'`)
+		mustExec(s.St.DB.Exec(ctx, `UPDATE cpes SET desired_interval_s=0, interval_state='' WHERE interval_state<>'refused'`))
 	}
 	if in.SignalCritical != nil {
-		_ = s.St.Set(ctx, store.KeySignalCritical, strconv.FormatFloat(*in.SignalCritical, 'f', 1, 64))
+		must(s.St.Set(ctx, store.KeySignalCritical, strconv.FormatFloat(*in.SignalCritical, 'f', 1, 64)))
 	}
 	if in.SignalWarning != nil {
-		_ = s.St.Set(ctx, store.KeySignalWarning, strconv.FormatFloat(*in.SignalWarning, 'f', 1, 64))
+		must(s.St.Set(ctx, store.KeySignalWarning, strconv.FormatFloat(*in.SignalWarning, 'f', 1, 64)))
 	}
 	if s.OnACSChange != nil {
 		s.OnACSChange()
@@ -250,7 +250,14 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 	var id int64
 	if err := s.St.DB.QueryRow(r.Context(), `INSERT INTO users(name,email,password_hash,role_id) VALUES($1,$2,$3,$4) RETURNING id`,
 		in.Name, in.Email, hash, in.RoleID).Scan(&id); err != nil {
-		fail(w, 400, "bad_request", "Não consegui criar (e-mail repetido ou perfil inexistente).")
+		switch pgCode(err) {
+		case "23505":
+			fail(w, 409, "duplicate", "Já existe um usuário com este e-mail.")
+		case "23503":
+			fail(w, 400, "bad_request", "O perfil escolhido não existe mais. Recarregue a tela.")
+		default:
+			must(err)
+		}
 		return
 	}
 	s.audit(r, "user.create", nil, map[string]any{"id": id, "email": in.Email, "role_id": in.RoleID}, "success", "")
@@ -270,19 +277,19 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if in.Name != "" {
-		_, _ = s.St.DB.Exec(ctx, `UPDATE users SET name=$2, updated_at=now() WHERE id=$1`, id, strings.TrimSpace(in.Name))
+		mustExec(s.St.DB.Exec(ctx, `UPDATE users SET name=$2, updated_at=now() WHERE id=$1`, id, strings.TrimSpace(in.Name)))
 	}
 	if in.RoleID != 0 {
 		if id == userOf(r).ID && in.RoleID != userOf(r).RoleID {
 			fail(w, 400, "bad_request", "Você não pode trocar o próprio perfil.")
 			return
 		}
-		_, _ = s.St.DB.Exec(ctx, `UPDATE users SET role_id=$2, updated_at=now() WHERE id=$1`, id, in.RoleID)
+		mustExec(s.St.DB.Exec(ctx, `UPDATE users SET role_id=$2, updated_at=now() WHERE id=$1`, id, in.RoleID))
 	}
 	if in.Active != nil {
-		_, _ = s.St.DB.Exec(ctx, `UPDATE users SET active=$2, updated_at=now() WHERE id=$1`, id, *in.Active)
+		mustExec(s.St.DB.Exec(ctx, `UPDATE users SET active=$2, updated_at=now() WHERE id=$1`, id, *in.Active))
 		if !*in.Active {
-			_, _ = s.St.DB.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1`, id)
+			mustExec(s.St.DB.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1`, id))
 		}
 	}
 	if in.Password != "" {
@@ -291,11 +298,11 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "bad_request", err.Error())
 			return
 		}
-		_, _ = s.St.DB.Exec(ctx, `UPDATE users SET password_hash=$2, updated_at=now() WHERE id=$1`, id, hash)
-		_, _ = s.St.DB.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1`, id)
+		mustExec(s.St.DB.Exec(ctx, `UPDATE users SET password_hash=$2, updated_at=now() WHERE id=$1`, id, hash))
+		mustExec(s.St.DB.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1`, id))
 	}
 	if in.Reset2FA {
-		_, _ = s.St.DB.Exec(ctx, `UPDATE users SET totp_enabled=false, totp_secret_enc=NULL, updated_at=now() WHERE id=$1`, id)
+		mustExec(s.St.DB.Exec(ctx, `UPDATE users SET totp_enabled=false, totp_secret_enc=NULL, updated_at=now() WHERE id=$1`, id))
 	}
 	in.Password = ""
 	s.audit(r, "user.update", nil, map[string]any{"id": id, "role_id": in.RoleID, "active": in.Active, "reset_2fa": in.Reset2FA}, "success", "")
@@ -335,10 +342,10 @@ func (s *Server) updateRole(w http.ResponseWriter, r *http.Request) {
 		perms = AllPermissions // o Administrador sempre tem tudo (ninguém fica trancado para fora)
 	}
 	if in.Permissions != nil {
-		_, _ = s.St.DB.Exec(r.Context(), `UPDATE roles SET permissions=$2 WHERE id=$1`, id, perms)
+		mustExec(s.St.DB.Exec(r.Context(), `UPDATE roles SET permissions=$2 WHERE id=$1`, id, perms))
 	}
 	if in.Require2FA != nil {
-		_, _ = s.St.DB.Exec(r.Context(), `UPDATE roles SET require_2fa=$2 WHERE id=$1`, id, *in.Require2FA)
+		mustExec(s.St.DB.Exec(r.Context(), `UPDATE roles SET require_2fa=$2 WHERE id=$1`, id, *in.Require2FA))
 	}
 	s.audit(r, "role.update", nil, map[string]any{"id": id, "permissions": perms, "require_2fa": in.Require2FA}, "success", "")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})

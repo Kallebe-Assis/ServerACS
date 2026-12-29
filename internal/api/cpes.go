@@ -46,6 +46,12 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 		rows.Close()
 		out["by_manufacturer"] = by
 	}
+	var none, good, warn, bad int64
+	crit, att := s.St.GetFloat(ctx, store.KeySignalCritical, -27), s.St.GetFloat(ctx, store.KeySignalWarning, -25)
+	if s.St.DB.QueryRow(ctx, `SELECT count(*) FILTER (WHERE rx_power IS NULL), count(*) FILTER (WHERE rx_power >= $2),
+		count(*) FILTER (WHERE rx_power >= $1 AND rx_power < $2), count(*) FILTER (WHERE rx_power < $1) FROM cpes WHERE status <> 'offline'`, crit, att).Scan(&none, &good, &warn, &bad) == nil {
+		out["signal"] = map[string]any{"none": none, "good": good, "warning": warn, "critical": bad, "critical_dbm": crit, "warning_dbm": att}
+	}
 	var alerts []byte
 	if s.St.DB.QueryRow(ctx, `SELECT COALESCE(jsonb_agg(to_jsonb(x)), '[]'::jsonb) FROM (
 		SELECT a.id, a.type, a.severity, a.title, a.opened_at, a.cpe_id, c.serial_number FROM alerts a LEFT JOIN cpes c ON c.id=a.cpe_id
@@ -159,7 +165,7 @@ func (s *Server) getCPE(w http.ResponseWriter, r *http.Request) {
 			c.driver_slug, c.mac_wan, c.pppoe_username, c.pppoe_base, c.pppoe_status, c.pppoe_uptime_s, c.subscriber_id, c.link_source,
 			host(c.remote_ip) AS remote_ip, host(c.cgnat_ip) AS wan_ip, c.ipv6_prefix, c.connection_request_url, c.conn_req_user,
 			c.conn_req_state, c.inform_interval_s, c.desired_interval_s, c.interval_state, c.rx_power, c.tx_power, c.temperature,
-			c.uptime_s, c.wifi, c.resources, c.last_inform_at, c.last_boot_at, c.last_events, c.status, c.first_seen_at, c.updated_at,
+			c.uptime_s, c.wifi, c.resources, c.last_inform_at, c.last_boot_at, c.last_events, c.status, c.first_seen_at, c.updated_at, c.notes,
 			sb.name AS subscriber_name, sb.code AS subscriber_code,
 			EXISTS (SELECT 1 FROM user_favorites f WHERE f.cpe_id=c.id AND f.user_id=$2) AS favorite
 		FROM cpes c LEFT JOIN subscribers sb ON sb.id=c.subscriber_id WHERE c.id=$1) x`, id, userOf(r).ID).Scan(&raw)
@@ -404,7 +410,7 @@ func (s *Server) linkCPE(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	if in.Auto {
-		_, _ = s.St.DB.Exec(ctx, `UPDATE cpes SET link_source='', subscriber_id=NULL WHERE id=$1`, id)
+		mustExec(s.St.DB.Exec(ctx, `UPDATE cpes SET link_source='', subscriber_id=NULL WHERE id=$1`, id))
 		s.audit(r, "cpe.link_auto", &id, nil, "success", "")
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 		return
@@ -426,7 +432,7 @@ func (s *Server) linkCPE(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "db", "Não consegui vincular.")
 		return
 	}
-	_, _ = s.St.DB.Exec(ctx, `UPDATE cpes SET subscriber_id=$2, link_source='manual' WHERE id=$1`, id, sub)
+	mustExec(s.St.DB.Exec(ctx, `UPDATE cpes SET subscriber_id=$2, link_source='manual' WHERE id=$1`, id, sub))
 	s.audit(r, "cpe.link_manual", &id, in, "success", "")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "subscriber_id": sub})
 }
@@ -446,7 +452,7 @@ func (s *Server) deleteCPE(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "not_found", "CPE não encontrada.")
 		return
 	}
-	_, _ = s.St.DB.Exec(r.Context(), `DELETE FROM cpe_metrics WHERE cpe_id=$1`, id)
+	mustExec(s.St.DB.Exec(r.Context(), `DELETE FROM cpe_metrics WHERE cpe_id=$1`, id))
 	s.audit(r, "cpe.delete", nil, map[string]string{"serial_number": serial}, "success", "")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

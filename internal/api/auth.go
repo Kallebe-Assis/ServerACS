@@ -37,6 +37,7 @@ type User struct {
 	Permissions []string `json:"permissions"`
 	TOTP        bool     `json:"totp_enabled"`
 	Require2FA  bool     `json:"require_2fa"`
+	Theme       string   `json:"theme"`
 }
 
 // Can diz se o usuário tem a permissão.
@@ -95,33 +96,37 @@ func truncate(s string, n int) string {
 	return s
 }
 
-const userCols = `u.id, u.name, u.email, u.role_id, r.name, r.builtin, r.permissions, u.totp_enabled, r.require_2fa`
+const userCols = `u.id, u.name, u.email, u.role_id, r.name, r.builtin, r.permissions, u.totp_enabled, r.require_2fa, u.theme`
 
 func scanUser(row pgx.Row) (*User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Name, &u.Email, &u.RoleID, &u.RoleName, &u.RoleBuiltin, &u.Permissions, &u.TOTP, &u.Require2FA)
+	err := row.Scan(&u.ID, &u.Name, &u.Email, &u.RoleID, &u.RoleName, &u.RoleBuiltin, &u.Permissions, &u.TOTP, &u.Require2FA, &u.Theme)
 	if err != nil {
 		return nil, err
 	}
 	return &u, nil
 }
 
-// sessionUser devolve o usuário do cookie (nil se não há sessão válida). Renova o vencimento (janela deslizante).
-func (s *Server) sessionUser(r *http.Request) *User {
+// sessionUser devolve o usuário do cookie (nil se não há sessão válida; erro = o banco não respondeu, que não é o
+// mesmo que estar deslogado). Renova o vencimento (janela deslizante).
+func (s *Server) sessionUser(r *http.Request) (*User, error) {
 	c, err := r.Cookie(sessionCookie)
 	if err != nil || len(c.Value) != 64 {
-		return nil
+		return nil, nil
 	}
 	ctx := r.Context()
 	h := tokenHash(c.Value)
 	u, err := scanUser(s.St.DB.QueryRow(ctx, `SELECT `+userCols+` FROM sessions s JOIN users u ON u.id=s.user_id JOIN roles r ON r.id=u.role_id
 		WHERE s.token_hash=$1 AND s.expires_at > now() AND u.active`, h))
+	if isNoRows(err) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	_, _ = s.St.DB.Exec(ctx, `UPDATE sessions SET last_seen=now(), expires_at=$2 WHERE token_hash=$1 AND last_seen < now() - interval '1 minute'`,
 		h, time.Now().Add(sessionTTL))
-	return u
+	return u, nil
 }
 
 // ---- limite de tentativas de login (por IP) ----

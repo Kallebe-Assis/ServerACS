@@ -3,18 +3,35 @@
 const $app = document.getElementById('app');
 let ME = null;
 
-async function api(path, opts = {}) {
-  const o = { method: opts.method || 'GET', headers: { 'X-QACS': '1' }, credentials: 'same-origin' };
-  if (opts.body !== undefined) { o.headers['Content-Type'] = 'application/json'; o.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body); }
-  if (NOTICE.locked && o.method !== 'GET' && path !== '/auth/logout') throw new Error('O servidor está sendo atualizado. Tente de novo em instantes.');
-  let r;
-  try { r = await fetch('/api/v1' + path, o); } catch (_) { checkNotice(); throw new Error('O servidor não respondeu. Confira a rede e tente de novo.'); }
-  let data = null; try { data = await r.json(); } catch (_) {}
-  if (r.status === 403 && data && data.error === 'license_blocked') { blocked(data.message); throw new Error('license'); }
-  if (r.status === 401 && data && data.error === 'unauthenticated') { ME = null; route(); throw new Error('auth'); }
-  if (!r.ok) { const e = new Error((data && data.message) || 'O painel não concluiu o pedido. Tente de novo em instantes.'); e.code = data && data.error; e.status = r.status; throw e; }
-  return data;
+// Um pedido ao servidor. Qualquer falha vira um texto que a pessoa entende; e.code e e.status ficam para quem trata.
+async function request(path, o, ms) {
+  const change = o.method !== 'GET', get = !change;
+  const lost = e => { checkNotice(); return new Error(e && e.name === 'TimeoutError' ? 'O servidor demorou demais para responder. ' + (get ? 'Tente de novo.' : 'Confira se a alteração foi feita antes de repetir.') : 'O servidor não respondeu. Confira a rede e tente de novo.'); };
+  if (NOTICE.locked && change && path !== '/auth/logout') throw new Error('O servidor está sendo atualizado. Tente de novo em instantes.');
+  let r; try { r = await fetch('/api/v1' + path, { credentials: 'same-origin', ...o, headers: { 'X-QACS': '1', ...o.headers }, signal: AbortSignal.timeout(ms) }); } catch (e) { throw lost(e); }
+  if (r.ok) return r;
+  let data = null; try { data = await r.json(); } catch (_) { /* proxy no caminho: a resposta não é do painel */ }
+  const code = data && data.error;
+  if (r.status === 403 && code === 'license_blocked') { blocked(data.message); throw new Error('license'); }
+  if (r.status === 401 && code === 'unauthenticated') { expired = !!ME; ME = null; route(); throw new Error('auth'); }
+  if (r.status === 403 && code === '2fa_required' && ME) { ME.require_2fa = true; ME.totp_enabled = false; route(); throw new Error('auth'); }
+  const e = new Error((data && data.message) || (r.status === 413 ? 'O arquivo é grande demais.' : r.status >= 502 ? 'O painel está fora do ar ou reiniciando. Tente de novo em instantes.' : 'O painel não concluiu o pedido. Tente de novo em instantes.'));
+  e.code = code; e.status = r.status; throw e;
 }
+async function api(path, opts = {}) {
+  const o = { method: opts.method || 'GET' };
+  if (opts.body !== undefined) { o.headers = { 'Content-Type': 'application/json' }; o.body = typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body); }
+  const r = await request(path, o, 90000);
+  try { return await r.json(); } catch (_) { throw new Error('A resposta do servidor chegou incompleta. Tente de novo.'); }
+}
+// Baixa um arquivo pelo próprio painel: se der erro, a mensagem aparece aqui em vez de abrir uma página em branco.
+async function download(path) {
+  const r = await request(path, { method: 'GET' }, 300000);
+  let b; try { b = await r.blob(); } catch (_) { throw new Error('O arquivo não chegou inteiro. Tente baixar de novo.'); }
+  const a = document.createElement('a'), m = (r.headers.get('Content-Disposition') || '').match(/filename="?([^";]+)/);
+  a.href = URL.createObjectURL(b); a.download = m ? m[1] : 'quasaracs'; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+const downloadBtn = (b, path) => busy(b, () => download(path()), 'Baixado').then(e => { if (e) toast(e.message, true); });
 const can = p => ME && ME.permissions.includes(p);
 const fmtDate = s => s ? new Date(s).toLocaleString('pt-BR') : '—';
 const ago = s => { if (!s) return 'nunca'; const d = (Date.now() - new Date(s)) / 1000; if (d < 60) return 'agora'; if (d < 3600) return Math.floor(d/60) + ' min'; if (d < 86400) return Math.floor(d/3600) + ' h'; return Math.floor(d/86400) + ' d'; };
@@ -27,8 +44,11 @@ const okPill = (v, a, b) => `<span class="pill ${v ? 'online' : ''}">${v ? a : b
 const TASKS = { sync: 'Sincronizar agora', ping: 'Ping', traceroute: 'Traceroute', reboot: 'Reiniciar' };
 const TSTATUS = { queued: 'Na fila', running: 'Rodando', done: 'Concluída', failed: 'Falhou', expired: 'Venceu' };
 
+let expired = false; // a sessão venceu com o painel aberto: a tela de entrada explica e volta para onde a pessoa estava
+const AUTH_HEAD = '<div class="auth-logo"><img src="/logo-256.png" width="112" height="112" alt=""><span class="word">Quasar<b>ACS</b></span></div>';
+
 function blocked(msg) {
-  $app.innerHTML = `<div class="center"><div class="card auth"><div class="brand">${LOGO}QuasarACS</div><h1>Acesso suspenso</h1>
+  $app.innerHTML = `<div class="center"><div class="card auth">${AUTH_HEAD}<h1>Acesso suspenso</h1>
     <p class="muted">${esc(msg || 'A licença deste servidor não está liberada na Central NQ.')}</p>
     <p class="small muted">As CPEs continuam sendo atendidas normalmente; só o painel fica bloqueado. Fale com o fornecedor do sistema.</p>
     <button class="btn block" id="retry">Verificar novamente</button></div></div>`;
@@ -39,44 +59,68 @@ async function boot() {
   try {
     const lic = await api('/license/status');
     if (lic.enabled && !lic.allowed) return blocked(lic.reason);
-    const st = await api('/setup/status');
+    const st = await api('/setup/status'); VERSION = st.version || '';
     if (st.needs_setup) return setupScreen();
-    try { ME = await api('/auth/me'); } catch (_) { ME = null; }
-    route();
-  } catch (e) { if (e.message !== 'license' && e.message !== 'auth') $app.innerHTML = `<div class="center"><div class="card auth"><div class="brand">${LOGO}QuasarACS</div><p>${esc(e.message)}</p><button class="btn block" id="retry">Tentar de novo</button></div></div>`; const b = document.getElementById('retry'); if (b) b.onclick = boot; }
+    ME = await api('/auth/me'); enter();
+  } catch (e) {
+    if (e.message === 'license' || e.message === 'auth') return; // a tela certa já está aberta
+    $app.innerHTML = `<div class="center"><div class="card auth">${AUTH_HEAD}<h1>O painel não abriu</h1><p class="muted">${esc(friendly(e))}</p><p class="small muted">Nova tentativa sozinha em alguns segundos.</p><button class="btn block" id="retry">Tentar agora</button></div></div>`;
+    const b = document.getElementById('retry'), t = setTimeout(() => b.isConnected && boot(), 10000); b.onclick = () => { clearTimeout(t); boot(); };
+  }
 }
+let VERSION = '';
+// Depois de entrar: a aparência guardada na conta vale em qualquer computador.
+// Quem trocou o tema na tela de entrada fica com a escolha nova.
+let picked = false;
+function enter() { expired = false; if (picked) chooseTheme(themePref()); else if (ME.theme !== themePref()) setTheme(ME.theme); picked = false; route(); }
+
+const pwField = (id, label, name, auto, extra = '') => `<label for="${id}">${label}</label><div class="copy"><input id="${id}" name="${name}" type="password" required autocomplete="${auto}" ${extra}><button type="button" class="btn" data-peek="${id}" data-free aria-label="Mostrar a senha">Mostrar</button></div>`;
+document.addEventListener('click', e => { const b = e.target.closest('[data-peek]'); if (!b) return; const i = document.getElementById(b.dataset.peek), on = i.type === 'password'; i.type = on ? 'text' : 'password'; b.textContent = on ? 'Ocultar' : 'Mostrar'; b.setAttribute('aria-label', on ? 'Ocultar a senha' : 'Mostrar a senha'); });
 
 function setupScreen() {
-  $app.innerHTML = `<div class="center"><form class="card auth" id="f"><div class="brand">${LOGO}QuasarACS</div><h1>Configuração inicial</h1>
+  $app.innerHTML = `<div class="center"><form class="card auth" id="f">${AUTH_HEAD}<h1>Configuração inicial</h1>
     <p class="muted small">Crie o primeiro administrador. Depois disso esta tela não aparece mais.</p>
-    <label>Nome</label><input name="name" required autocomplete="name">
-    <label>E-mail</label><input name="email" type="email" required autocomplete="username">
-    <label>Senha (mínimo 8)</label><input name="password" type="password" minlength="8" required autocomplete="new-password">
-    <label>Repita a senha</label><input name="password2" type="password" required autocomplete="new-password">
-    <button class="btn primary block">Criar administrador</button><div class="err" id="e"></div></form></div>`;
+    <label for="s-n">Nome</label><input id="s-n" name="name" required autocomplete="name">
+    <label for="s-e">E-mail</label><input id="s-e" name="email" type="email" required autocomplete="username">
+    ${pwField('s-p', 'Senha (mínimo 8)', 'password', 'new-password', 'minlength="8"')}${pwField('s-q', 'Repita a senha', 'password2', 'new-password')}
+    <button class="btn primary block">Criar administrador</button><div class="err" id="e" role="alert"></div></form></div>`;
   const f = document.getElementById('f');
-  f.onsubmit = async ev => { ev.preventDefault(); const d = Object.fromEntries(new FormData(f));
-    if (d.password !== d.password2) return document.getElementById('e').textContent = 'As senhas não conferem.';
-    const err = await busy(f.querySelector('.btn'), async () => { await api('/setup', { method: 'POST', body: d }); ME = await api('/auth/me'); });
-    if (err) return document.getElementById('e').textContent = err.message;
-    history.replaceState(null, '', '/adocao'); route(); };
+  f.onsubmit = async ev => { ev.preventDefault(); const d = Object.fromEntries(new FormData(f)), E = document.getElementById('e'); E.textContent = '';
+    if (d.password !== d.password2) return E.textContent = 'As senhas não conferem.';
+    const err = await busy(f.querySelector('.btn.primary'), async () => { await api('/setup', { method: 'POST', body: d }); ME = await api('/auth/me'); });
+    if (err) { if (err.message !== 'auth') E.textContent = err.message; return; }
+    history.replaceState(null, '', '/adocao'); enter(); };
 }
 
 function loginScreen() {
   document.title = 'Entrar · QuasarACS';
-  $app.innerHTML = `<div class="center"><form class="card auth" id="f"><div class="brand">${LOGO}QuasarACS</div><h1>Entrar</h1>
-    <label for="lg-e">E-mail</label><input id="lg-e" name="email" type="email" required autocomplete="username" autofocus>
-    <label for="lg-p">Senha</label><input id="lg-p" name="password" type="password" required autocomplete="current-password">
+  $app.innerHTML = `<div class="center"><form class="card auth" id="f">${AUTH_HEAD}
+    ${expired ? '<div class="banner" role="status">Sua sessão terminou. Entre de novo para continuar de onde parou.</div>' : ''}
+    <label for="lg-e">E-mail</label><input id="lg-e" name="email" type="email" required autocomplete="username">
+    ${pwField('lg-p', 'Senha', 'password', 'current-password')}<div class="small muted" id="caps" hidden>A tecla Caps Lock está ligada.</div>
     <div id="t" hidden><label for="lg-t">Código do autenticador (2FA)</label><input id="lg-t" name="totp" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></div>
-    <button class="btn primary block">Entrar</button><div class="err" id="e" role="alert"></div></form></div>`;
-  const f = document.getElementById('f'), b = f.querySelector('.btn'), E = document.getElementById('e');
-  f.querySelector('input').focus();
+    <button class="btn primary block">Entrar</button><div class="err" id="e" role="alert"></div></form>
+    <div class="auth-foot small muted">${VERSION ? 'Versão ' + esc(VERSION) : ''}<button type="button" class="link" data-theme-next></button></div></div>`;
+  const f = document.getElementById('f'), b = f.querySelector('.btn.primary'), E = document.getElementById('e');
+  themeLabels(); f.email.focus();
+  f.password.onkeydown = f.password.onkeyup = e => { document.getElementById('caps').hidden = !(e.getModifierState && e.getModifierState('CapsLock')); };
   f.onsubmit = async ev => { ev.preventDefault(); if (b.dataset.busy) return;
     E.textContent = ''; b.dataset.busy = '1'; b.classList.add('going'); // sem a pausa do busy(): entrar deve ser imediato
-    try { await api('/auth/login', { method: 'POST', body: Object.fromEntries(new FormData(f)) }); ME = await api('/auth/me'); route(); }
-    catch (e) { delete b.dataset.busy; b.classList.remove('going'); if (e.code === 'totp_required') { document.getElementById('t').hidden = false; f.totp.focus(); }
-      E.textContent = e.message; } };
+    try { await api('/auth/login', { method: 'POST', body: Object.fromEntries(new FormData(f)) }); ME = await api('/auth/me'); enter(); }
+    catch (e) { delete b.dataset.busy; b.classList.remove('going'); if (e.message === 'auth' || e.message === 'license') return;
+      if (e.code === 'totp_required') { document.getElementById('t').hidden = false; f.totp.focus(); } else if (e.code === 'totp_invalid') f.totp.select(); else if (e.code === 'invalid_credentials') f.password.select();
+      E.textContent = friendly(e); } };
 }
+
+// ---------- aparência ----------
+const isDark = () => document.documentElement.dataset.theme === 'dark';
+const themeLabels = () => document.querySelectorAll('[data-theme-next]').forEach(b => { b.textContent = isDark() ? 'Tema claro' : 'Tema escuro'; });
+async function chooseTheme(t) {
+  setTheme(t); themeLabels(); if (!ME) { picked = true; return; }
+  ME.theme = t; try { await api('/auth/me', { method: 'PUT', body: { theme: t } }); } catch (e) { if (e.message !== 'auth') toast('A aparência mudou só neste navegador: ' + friendly(e), true); }
+}
+document.addEventListener('click', e => { if (e.target.closest('[data-theme-next]')) chooseTheme(isDark() ? 'light' : 'dark'); });
+DARK.addEventListener('change', themeLabels);
 
 // ---------- navegação ----------
 const PAGES = [
@@ -84,49 +128,101 @@ const PAGES = [
   ['/cpes', 'CPEs', 'cpes.view', pageCPEs],
   ['/alertas', 'Alertas', 'cpes.view', pageAlerts],
   ['/sem-vinculo', 'Sem vínculo', 'cpes.view', pageUnlinked],
+  ['/campo', 'Modo Campo', 'field.use', null],
   ['/adocao', 'Adoção', 'settings.manage', pageAdoption],
   ['/drivers', 'Drivers', 'cpes.view', pageDrivers],
-  ['/configuracoes', 'Configurações', 'settings.manage', pageSettings],
   ['/usuarios', 'Usuários', 'users.manage', pageUsers],
+  ['/configuracoes', 'Configurações', 'settings.manage', pageSettings],
   ['/auditoria', 'Auditoria', 'audit.view', pageAudit],
   ['/sistema', 'Sistema', null, pageSystem],
   ['/conta', 'Minha conta', null, pageAccount],
 ];
-function go(path) { history.pushState(null, '', path); route(); }
+const GROUPS = [['', ['/', '/cpes', '/alertas', '/sem-vinculo', '/campo']], ['Configuração', ['/adocao', '/drivers', '/usuarios', '/configuracoes']], ['Registro', ['/auditoria', '/sistema']]];
+const allowed = () => PAGES.filter(x => !x[2] || can(x[2]));
+function go(path) { history.pushState(null, '', path); route(); scrollTo(0, 0); }
 window.addEventListener('popstate', route);
 document.addEventListener('click', e => { const a = e.target.closest('a[data-go]'); if (a && !e.ctrlKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); go(a.getAttribute('href')); } });
-async function logout() { try { await api('/auth/logout', { method: 'POST' }); ME = null; go('/'); } catch (x) { if (x.message !== 'auth') toast(x.message, true); } }
+async function logout() { try { await api('/auth/logout', { method: 'POST' }); ME = null; go('/'); } catch (x) { if (x.message !== 'auth') toast(friendly(x), true); } }
+
+// O menu é montado uma vez e fica: trocar de tela só troca o miolo.
+function shell() {
+  const key = JSON.stringify([ME.id, ME.name, ME.role_name, ME.permissions]), old = $app.querySelector('.layout');
+  if (old && old.dataset.key === key) return;
+  const nav = allowed(), link = x => `<a href="${x[0]}" data-go data-nav="${x[0]}" class="nav">${x[1]}</a>`;
+  $app.innerHTML = `<div class="layout"><nav class="side" aria-label="Seções"><a class="brand" href="/" data-go>${LOGO}</a>
+    <button type="button" class="btn small burger" data-free aria-expanded="false"></button>
+    <div class="links">${can('cpes.view') ? '<button type="button" class="find" data-find><span>Buscar</span><kbd>Ctrl K</kbd></button>' : ''}
+    ${GROUPS.map(([t, ps]) => { const xs = nav.filter(x => ps.includes(x[0])); return xs.length ? (t ? `<div class="nav-t">${t}</div>` : '') + xs.map(link).join('') : ''; }).join('')}
+    <div class="who"><a href="/conta" data-go data-nav="/conta" class="nav me"><span><b>${esc(ME.name)}</b><br>${esc(ME.role_name)}</span></a>
+      <div class="who-a"><button type="button" class="link" data-theme-next></button><button type="button" class="link" id="logout">Sair</button></div></div></div></nav>
+    <main class="main"><div id="topban"></div><div id="stale"></div><div id="main"></div></main></div>`;
+  const l = $app.querySelector('.layout'), side = l.querySelector('.side'), burger = side.querySelector('.burger'); l.dataset.key = key;
+  burger.onclick = () => burger.setAttribute('aria-expanded', side.classList.toggle('open'));
+  document.getElementById('logout').onclick = logout; themeLabels();
+  if (can('cpes.view') && !needs2FA()) { refreshSummary(); every(side, 60000, refreshSummary); }
+}
+const needs2FA = () => ME.require_2fa && !ME.totp_enabled;
 
 function route() {
   closeMenu(); document.querySelectorAll('dialog[open]').forEach(d => d.close());
   if (!ME) return loginScreen();
-  const p = location.pathname;
-  if (p.startsWith('/campo')) return fieldMode();
+  let p = location.pathname;
+  if (needs2FA() && (p !== '/conta' || !/tab=seguranca/.test(location.search))) { history.replaceState(null, '', '/conta?tab=seguranca'); p = '/conta'; }
+  if (p.startsWith('/campo') && can('field.use')) return fieldMode();
   if (p === '/abrir') return openLink();
-  if (!can('cpes.view') && can('field.use')) return go('/campo');
-  const nav = PAGES.filter(x => !x[2] || can(x[2]));
-  const cpe = p.match(/^\/cpes\/([0-9a-f-]{36})/);
-  const page = nav.find(x => x[0] === p) || nav[0], here = cpe ? '/cpes' : page[0];
-  document.title = (cpe ? 'CPE' : page[1]) + ' · QuasarACS';
-  $app.innerHTML = `<div class="layout"><nav class="side" aria-label="Seções"><a class="brand" href="/" data-go>${LOGO}QuasarACS</a>
-    <button type="button" class="btn small burger" data-free aria-expanded="false">${cpe ? 'CPEs' : esc(page[1])}</button>
-    <div class="links">${nav.map(x => `<a href="${x[0]}" data-go data-nav="${x[0]}" class="nav ${x[0] === here ? 'active' : ''}" ${x[0] === here ? 'aria-current="page"' : ''}>${x[1]}</a>`).join('')}
-    ${can('field.use') ? '<a href="/campo" data-go class="nav">Modo Campo</a>' : ''}
-    <div class="who">${esc(ME.name)}<br>${esc(ME.role_name)}<br><a href="#" id="logout">Sair</a></div></div></nav>
-    <main class="main"><div id="topban"></div><div id="main"></div></main></div>`;
+  if (!can('cpes.view') && can('field.use') && p !== '/conta') return go('/campo');
+  if (p === '/' && !can('cpes.view')) { p = allowed()[0][0]; history.replaceState(null, '', p); }
+  const cpe = p.match(/^\/cpes\/([0-9a-f-]{36})$/), here = cpe ? '/cpes' : p, page = PAGES.find(x => x[0] === here), ok = page && (!page[2] || can(page[2]));
+  const title = cpe ? 'CPE' : page ? page[1] : 'Página não encontrada';
+  document.title = title + ' · QuasarACS';
+  shell();
   const side = $app.querySelector('.side'), burger = side.querySelector('.burger');
-  burger.onclick = () => burger.setAttribute('aria-expanded', side.classList.toggle('open'));
-  document.getElementById('logout').onclick = e => { e.preventDefault(); logout(); };
-  if (can('cpes.view')) { refreshSummary(); every(side, 60000, refreshSummary); }
-  const main = document.getElementById('main');
-  main.innerHTML = skeleton(cpe ? 'CPE' : page[1]);
+  side.classList.remove('open'); burger.setAttribute('aria-expanded', 'false'); burger.textContent = page ? page[1] : 'Menu';
+  side.querySelectorAll('[data-nav]').forEach(a => { const on = a.dataset.nav === here; a.classList.toggle('active', on); on ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); });
+  document.getElementById('stale').textContent = '';
+  const main = document.createElement('div'); main.id = 'main'; document.getElementById('main').replaceWith(main); // miolo novo: o que a tela anterior ainda esperava é descartado
+  if (!ok) { main.innerHTML = `<div class="card">${page ? empty('Seu perfil não abre esta tela', 'Peça a quem administra os usuários a permissão para ' + (PERMS[page[2]] || page[2]) + '.', '<a class="btn" href="/" data-go>Voltar ao início</a>')
+    : empty('Página não encontrada', 'O endereço está incompleto ou é de uma versão antiga do painel.', '<a class="btn" href="/" data-go>Voltar ao início</a>')}</div>`; return reveal(main); }
+  main.innerHTML = skeleton(title);
   (cpe ? pageCPE(main, cpe[1]) : page[3](main)).then(() => reveal(main)).catch(e => pageError(main, e));
 }
 function pageError(el, e, retry = route) {
   if (e.message === 'auth' || e.message === 'license') return;
-  el.innerHTML = `<div class="card"><div class="ver-state"><span class="mark bad">${I.bad}</span><div class="ver-text"><b>Não deu para carregar</b><div class="muted">${esc(e.message)}</div></div><button class="btn" data-free>Tentar de novo</button></div></div>`;
-  el.querySelector('button').onclick = retry;
+  const gone = e.status === 404;
+  el.innerHTML = `<div class="card"><div class="ver-state"><span class="mark bad">${I.bad}</span><div class="ver-text"><b>${gone ? 'Não encontrado' : 'Não deu para carregar'}</b><div class="muted">${esc(friendly(e))}</div></div>${gone ? '<a class="btn" href="/" data-go>Voltar ao início</a>' : ''}<button class="btn" data-free data-retry>Tentar de novo</button></div></div>`;
+  el.querySelector('[data-retry]').onclick = retry; reveal(el);
 }
+// Rede de segurança: falha que nenhuma tela tratou não fica calada.
+window.addEventListener('unhandledrejection', e => { const x = e.reason || {}; if (['auth', 'license', 'ocupado'].includes(x.message)) return e.preventDefault(); toast(friendly(x), true); });
+window.addEventListener('error', e => { if (e.error) toast(friendly(e.error), true); });
+
+// ---------- busca rápida (Ctrl K): telas e CPEs ----------
+const plain = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+function quickFind() {
+  if (!ME || needs2FA() || document.querySelector('dialog[open]')) return;
+  closeMenu();
+  const d = document.createElement('dialog'); d.className = 'find-d'; d.setAttribute('aria-label', 'Busca rápida');
+  d.innerHTML = `<form><input type="search" role="combobox" aria-expanded="true" aria-controls="fd-l" aria-label="Buscar CPE ou tela" placeholder="Serial, login, assinante, MAC, IP ou nome da tela" autocomplete="off" spellcheck="false"><div id="fd-l" role="listbox"></div><div class="find-f small muted">Setas para escolher, Enter para abrir, Esc para fechar</div></form>`;
+  document.body.append(d); d.addEventListener('close', () => d.remove()); d.onclick = e => { if (e.target === d) d.close(); };
+  const q = d.querySelector('input'), L = d.querySelector('#fd-l'); let xs = [], at = 0, t, turn = 0;
+  const mark = i => { at = i; L.querySelectorAll('[role=option]').forEach((o, n) => { o.setAttribute('aria-selected', n === at); if (n === at) { q.setAttribute('aria-activedescendant', o.id); o.scrollIntoView({ block: 'nearest' }); } }); };
+  const draw = note => { L.innerHTML = xs.map((x, i) => `<a role="option" id="fd-${i}" href="${esc(x.to)}" data-go tabindex="-1"><span>${esc(x.t)}</span><span class="small muted">${esc(x.s)}</span></a>`).join('') + (note ? `<div class="find-n muted">${esc(note)}</div>` : ''); mark(0);
+    L.querySelectorAll('[role=option]').forEach((o, i) => o.onpointermove = () => at !== i && mark(i)); };
+  const pages = w => allowed().filter(x => !w || plain(x[1]).includes(w)).map(x => ({ t: x[1], s: 'Tela', to: x[0] }));
+  const find = () => { clearTimeout(t); const v = q.value.trim(), mine = ++turn; xs = pages(plain(v));
+    if (v.length < 2 || !can('cpes.view')) return draw(xs.length ? '' : 'Nada encontrado.');
+    draw('Procurando CPEs…');
+    t = setTimeout(async () => { try { const r = await api('/cpes?q=' + encodeURIComponent(v)); if (mine !== turn) return;
+      xs = xs.concat(r.items.slice(0, 8).map(c => ({ t: c.serial_number, s: [cpeName(c), c.subscriber_name || c.pppoe_username, STATUS[c.status]].filter(Boolean).join(' · '), to: '/cpes/' + c.id })));
+      if (r.total > 8) xs.push({ t: `Ver as ${r.total.toLocaleString('pt-BR')} CPEs encontradas`, s: '', to: '/cpes?q=' + encodeURIComponent(v) });
+      draw(xs.length ? '' : 'Nada encontrado.'); } catch (e) { if (mine === turn && e.message !== 'auth') draw(friendly(e)); } }, 250); };
+  q.oninput = find;
+  d.querySelector('form').onsubmit = e => { e.preventDefault(); if (xs[at]) go(xs[at].to); };
+  q.onkeydown = e => { const m = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (m && xs.length) { e.preventDefault(); mark((at + m + xs.length) % xs.length); } };
+  d.showModal(); q.focus(); find();
+}
+document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); quickFind(); } });
+document.addEventListener('click', e => { if (e.target.closest('[data-find]')) quickFind(); });
 document.addEventListener('click', async e => { const b = e.target.closest('[data-heart]'); if (!b) return; e.stopPropagation();
   const on = !b.classList.contains('on'); const set = v => { b.classList.toggle('on', v); b.setAttribute('aria-pressed', v); };
   set(on); if (on) { b.classList.add('pop'); setTimeout(() => b.classList.remove('pop'), 700); }
@@ -152,13 +248,13 @@ const alertText = a => esc(a.title.replace(/(\d)\.(\d+ (?:dBm?|°C)|\d+%)/g, '$1
 const EVENTS = { first_seen: 'Primeiro informe', bootstrap: 'Resetada ou reconfigurada', boot: 'Ligou', reboot_done: 'Voltou do reinício pedido', online: 'Voltou a informar', offline: 'Parou de informar',
   signal_critical: 'Sinal ficou crítico', signal_normal: 'Sinal normalizou', pppoe_changed: 'Login PPPoE mudou', acs_write: 'O ACS gravou na CPE' };
 const ACTIONS = { 'auth.login': 'Entrou no painel', 'setup.first_admin': 'Criou o primeiro administrador', 'alert.ack': 'Reconheceu um alerta', 'alert.rule': 'Mudou regra de alerta', 'backup.config_export': 'Baixou o backup de configuração', 'backup.config_import': 'Restaurou configuração',
-  'backup.config_send': 'Enviou backup à Central', 'backup.s3_upload': 'Backup enviado ao S3', 'cpe.acs_write': 'Gravou na CPE', 'cpe.delete': 'Apagou CPE', 'cpe.link_auto': 'Voltou ao vínculo automático', 'cpe.link_manual': 'Vinculou assinante',
+  'backup.config_send': 'Enviou backup à Central', 'backup.s3_upload': 'Backup enviado ao S3', 'cpe.acs_write': 'Gravou na CPE', 'cpe.delete': 'Apagou CPE', 'cpe.export': 'Baixou a planilha de CPEs', 'cpe.notes': 'Anotou na CPE', 'user.profile': 'Mudou os próprios dados', 'user.sessions_ended': 'Encerrou sessões', 'cpe.link_auto': 'Voltou ao vínculo automático', 'cpe.link_manual': 'Vinculou assinante',
   'cpe.task.sync': 'Pediu sincronização', 'cpe.task.ping': 'Pediu ping', 'cpe.task.traceroute': 'Pediu traceroute', 'cpe.task.reboot': 'Reiniciou CPE', 'cpe.task.sync_bulk': 'Sincronizou uma lista', 'drivers.delete': 'Apagou driver', 'drivers.import': 'Importou driver',
   'role.update': 'Mudou um perfil', 'settings.acs': 'Mudou ajustes da Adoção', 'settings.backup_s3': 'Mudou o backup no S3', 'settings.netquasar': 'Mudou a integração NetQuasar', 'settings.system': 'Mudou rede ou retenção', 'settings.update_token': 'Mudou o token de atualização',
   'system.disk_guard': 'Guarda de disco', 'system.update': 'Atualizou o servidor', 'user.2fa_disabled': 'Desligou o 2FA', 'user.2fa_enabled': 'Ligou o 2FA', 'user.create': 'Criou usuário', 'user.password_changed': 'Trocou a própria senha', 'user.update': 'Mudou usuário' };
 const LABELS = { manufacturer: 'fabricante', product_class: 'modelo', ip: 'IP', from: 'de', to: 'para', inform_interval: 'intervalo de informe', state: '', value: '', connection_request_credentials: 'credenciais de chamada', fault: 'erro da CPE', host: 'destino', email: 'e-mail',
   rx_power: 'sinal RX', limit: 'limite', serial_number: 'serial', permissions: 'permissões', require_2fa: 'exige 2FA', role_id: 'perfil nº', id: 'nº', active: 'ativo', reset_2fa: '2FA zerado', on: 'ligada', used_pct: 'disco usado (%)', enabled: 'ligado', threshold: 'limite', window_min: 'janela (min)',
-  type: 'tipo', matched: 'CPEs', q: 'busca', status: 'situação', interval: 'intervalo (s)', regenerated_password: 'senha do ACS trocada', login: 'login', removed: 'removido', tag: 'versão', message: '' };
+  type: 'tipo', matched: 'CPEs', q: 'busca', status: 'situação', interval: 'intervalo (s)', regenerated_password: 'senha do ACS trocada', login: 'login', removed: 'removido', name: 'nome', sessions: 'sessões', notes: 'anotação', tag: 'versão', message: '' };
 const WORDS = { set: 'gravado', refused: 'recusado pela CPE', true: 'sim', false: 'não' };
 function human(v) {
   if (v == null || v === '') return '';
@@ -207,18 +303,19 @@ const cpeMenu = (c, { task, reload, gone, extra = [] }) => [...extra,
 
 // ---------- páginas ----------
 async function pageDashboard(el) {
-  const k = (v, l, to, cls) => `<${to ? `a href="${to}" data-go` : 'div'} class="kpi ${v > 0 && cls ? cls : ''}"><div class="v">${esc((v ?? 0).toLocaleString('pt-BR'))}</div><div class="l">${l}</div></${to ? 'a' : 'div'}>`;
+  const k = (v, l, to, cls) => `<${to ? `a href="${to}" data-go` : 'div'} class="kpi ${v > 0 && cls ? cls : ''}"><div class="v" data-n="${esc(v ?? 0)}">${esc((v ?? 0).toLocaleString('pt-BR'))}</div><div class="l">${l}</div></${to ? 'a' : 'div'}>`;
   const draw = async () => {
-    const d = await api('/dashboard'), mk = d.by_manufacturer || [], al = d.alerts || [], top = Math.max(1, ...mk.map(x => x.count));
+    const d = await api('/dashboard'), mk = d.by_manufacturer || [], al = d.alerts || [], sg = d.signal, top = Math.max(1, ...mk.map(x => x.count));
     if (!d.cpes_total) { el.innerHTML = `<div class="head"><h2>Painel</h2></div><div class="card">${empty('Nenhuma CPE informou ainda', 'Configure o endereço e as credenciais do ACS na primeira CPE. Ela aparece aqui sozinha, em até um intervalo de informe.', can('settings.manage') ? '<a class="btn primary" href="/adocao" data-go>Ver o que configurar</a>' : '')}</div>`; return; }
-    el.innerHTML = `<div class="head"><h2>Painel</h2></div><div class="kpis">${k(d.cpes_total, 'CPEs', '/cpes')}${k(d.cpes_online, 'Online', '/cpes?status=online')}${k(d.cpes_offline, 'Offline', '/cpes?status=offline')}${k(d.cpes_critical, 'Sinal crítico', '/cpes?status=critical_signal&sort=rx', 'bad')}
+    const levels = sg ? [['Bom', sg.good, 'ok', 'a partir de ' + dbm(sg.warning_dbm)], ['Atenção', sg.warning, 'warn', `de ${dbm(sg.critical_dbm)} a ${dbm(sg.warning_dbm)}`], ['Crítico', sg.critical, 'bad', 'abaixo de ' + dbm(sg.critical_dbm)], ['Sem leitura', sg.none, '', 'a CPE não informa o sinal']] : [], most = Math.max(1, ...levels.map(x => x[1]));
+    el.innerHTML = `<div class="head"><h2>Painel</h2><span class="small muted push">atualizado às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span></div><div class="kpis">${k(d.cpes_total, 'CPEs', '/cpes')}${k(d.cpes_online, 'Online', '/cpes?status=online')}${k(d.cpes_offline, 'Offline', '/cpes?status=offline')}${k(d.cpes_critical, 'Sinal crítico', '/cpes?status=critical_signal&sort=rx', 'bad')}
       ${k(d.alerts_open, 'Alertas abertos', '/alertas', 'warn')}${k(d.cpes_unlinked, 'Sem vínculo', '/sem-vinculo')}${k(d.informs_per_min, 'Informes por minuto')}${k(d.queue_backlog, 'Na fila')}</div>
       <div class="split"><div class="card flush"><div class="card-h"><h3>Alertas abertos</h3>${al.length ? '<a class="small" href="/alertas" data-go>Ver todos</a>' : ''}</div>
         ${al.length ? `<div class="tbl"><table class="fit"><tr class="hd"><th>Tipo</th><th>Alerta</th><th>CPE</th><th>Desde</th></tr>
-        ${al.map(a => `<tr><td><span class="pill ${esc(a.severity)}">${esc(ALERTS[a.type] || a.type)}</span></td><td class="wrap">${alertText(a)}</td><td>${cpeLabel(a)}</td><td>${ago(a.opened_at)}</td></tr>`).join('')}</table></div>` : empty('Nenhum alerta aberto', '')}</div>
-      <div class="card"><h3>Por fabricante</h3><div class="bars">${mk.map(x => `<a class="bar" href="/cpes?q=${encodeURIComponent(x.manufacturer)}" data-go><span>${esc(x.manufacturer || '(sem nome)')}</span><span class="n">${x.count.toLocaleString('pt-BR')}</span><i style="width:${(x.count / top * 100).toFixed(1)}%"></i></a>`).join('')}</div></div></div>`;
+        ${al.map(a => `<tr><td><span class="pill ${esc(a.severity)}">${esc(ALERTS[a.type] || a.type)}</span></td><td class="wrap">${alertText(a)}</td><td>${cpeLabel(a)}</td><td>${ago(a.opened_at)}</td></tr>`).join('')}</table></div>` : empty('Nenhum alerta aberto', 'As regras são verificadas a cada minuto.')}</div>
+      <div class="stack">${sg ? `<div class="card"><h3>Sinal das CPEs online</h3><div class="bars">${levels.map(([n, v, c, t]) => `<${c === 'bad' && v ? 'a href="/cpes?status=critical_signal&sort=rx" data-go' : 'div'} class="bar ${c}"><span>${n} <span class="small muted">${t}</span></span><span class="n">${v.toLocaleString('pt-BR')}</span><i ${v ? `style="width:${(v / most * 100).toFixed(1)}%"` : 'class="none"'}></i></${c === 'bad' && v ? 'a' : 'div'}>`).join('')}</div></div>` : ''}<div class="card"><h3>Por fabricante</h3><div class="bars">${mk.map(x => `<a class="bar" href="/cpes?q=${encodeURIComponent(x.manufacturer)}" data-go><span>${esc(x.manufacturer || '(sem nome)')}</span><span class="n">${x.count.toLocaleString('pt-BR')}</span><i style="width:${(x.count / top * 100).toFixed(1)}%"></i></a>`).join('')}</div></div></div></div>`;
   };
-  await draw(); every(el, 30000, draw);
+  await draw(); countUp(el); every(el, 30000, draw);
 }
 
 let cpesURL = '/cpes'; // última busca, para o "voltar" da tela da CPE
@@ -230,7 +327,7 @@ async function pageCPEs(el) {
   el.innerHTML = `<div class="head"><h2>CPEs</h2></div><div class="toolbar">${searchBox(S.q, 'Serial, login, MAC, IP, fabricante, modelo, assinante')}
     <select id="st" aria-label="Filtro"><option value="">Todas</option><option value="favorite">Favoritas</option><option value="online">Online</option><option value="critical_signal">Sinal crítico</option>
     <option value="offline">Offline</option><option value="unlinked">Sem vínculo</option><option value="generic">Driver genérico</option></select>
-    ${can('cpes.sync') ? '<button class="btn" id="bulk">Sincronizar a lista</button>' : ''}</div><div id="list">${bones(8)}</div>`;
+    ${can('cpes.sync') ? '<button class="btn" id="bulk">Sincronizar a lista</button>' : ''}<button class="btn" id="csv" data-free>Baixar planilha</button></div><div id="list">${bones(8)}</div>`;
   const q = el.querySelector('#q'), st = el.querySelector('#st'), L = el.querySelector('#list'); st.value = S.status;
   let t, turn = 0, total = 0;
   const load = async quiet => {
@@ -259,6 +356,7 @@ async function pageCPEs(el) {
   };
   q.oninput = () => { clearTimeout(t); t = setTimeout(() => { S.q = q.value.trim(); S.page = 1; load(); }, 300); };
   st.onchange = () => { S.status = st.value; S.page = 1; load(); };
+  el.querySelector('#csv').onclick = e => total ? downloadBtn(e.currentTarget, () => '/cpes/export?' + query()) : toast('Não há CPEs nesta lista.', true);
   const bulk = el.querySelector('#bulk');
   if (bulk) bulk.onclick = () => total ? confirmBox('Sincronizar a lista?', [`${total} CPE(s) desta busca serão sincronizadas (até 500 por vez).`, 'Quem não puder ser chamada agora sincroniza no próximo informe.'], 'Sincronizar', async () => {
     const r = await api('/cpes/bulk-sync', { method: 'POST', body: { q: S.q, status: S.status } }); toast(r.message); }) : toast('Não há CPEs nesta lista.', true);
@@ -412,7 +510,10 @@ async function pageCPE(el, id) {
       ['Driver', `${esc(c.driver ? c.driver.name : c.driver_slug)} ${c.driver && c.driver.status === 'generic' ? '<span class="tag">genérico</span>' : ''}`], ['CPU e memória', `${res.cpu_pct ?? '—'}% e ${res.mem_pct ?? '—'}%`]])}</div>
       <div class="card"><h3>Wi-Fi</h3>${(c.wifi || []).length ? `<table><tr><th>Rede</th><th>Banda</th><th>Canal</th><th>Clientes</th></tr>${c.wifi.map(w => `<tr><td class="wrap">${esc(w.ssid || 'rede ' + w.index)}${w.enabled ? '' : ' <span class="tag">desligada</span>'}</td><td>${esc(w.band || '?')} GHz</td><td>${esc(w.channel || '—')}</td><td>${esc(w.clients)}</td></tr>`).join('')}</table>` : '<span class="muted">Nenhuma rede lida.</span>'}</div>
       <div class="card"><h3>Conversa com o ACS</h3>${kv([['Último informe', fmtDate(c.last_inform_at)], ['Intervalo de informe', `${c.inform_interval_s ? c.inform_interval_s + ' s' : '—'} ${c.interval_state === 'refused' ? '(a CPE recusou a gravação)' : ''}`],
-      ['Chamar na hora', esc({ set: 'credenciais gravadas', refused: 'a CPE recusou as credenciais', '': 'credenciais ainda não gravadas' }[c.conn_req_state] || c.conn_req_state)], ['Primeiro informe', fmtDate(c.first_seen_at)]])}</div></div>`;
+      ['Chamar na hora', esc({ set: 'credenciais gravadas', refused: 'a CPE recusou as credenciais', '': 'credenciais ainda não gravadas' }[c.conn_req_state] || c.conn_req_state)], ['Primeiro informe', fmtDate(c.first_seen_at)]])}</div>
+      <div class="card"><div class="card-t"><h3>Anotações</h3>${can('cpes.link') ? `<button class="btn small" id="nt">${c.notes ? 'Editar' : 'Escrever'}</button>` : ''}</div><div class="pre ${c.notes ? '' : 'muted'}">${esc(c.notes || 'Nada anotado. Use para o local da instalação, contato ou avisos ao próximo técnico.')}</div></div></div>`;
+    const nt = T.querySelector('#nt'); if (nt) nt.onclick = () => dialogBox({ title: 'Anotações da CPE', small: true, body: `<p style="margin:0">Todos que veem a CPE leem este texto. Não guarde senhas aqui.</p><textarea name="notes" class="plain" rows="7" maxlength="2000" aria-label="Anotações">${esc(c.notes)}</textarea>`,
+      onOk: async f => { await api(`/cpes/${id}/notes`, { method: 'PUT', body: { notes: f.notes.value } }); await refresh(); } });
   };
   const tasksTable = ts => { T.innerHTML = `<div class="card flush tbl">${ts.length ? `<table class="fit"><tr class="hd"><th>Ação</th><th>Situação</th><th>Resultado</th><th>Pedida por</th><th>Quando</th></tr>
       ${ts.map(x => `<tr><td>${esc(TASKS[x.type] || x.type)}${x.params && x.params.host ? ' em ' + esc(x.params.host) : ''}</td><td><span class="pill ${esc(x.status)}">${esc(TSTATUS[x.status] || x.status)}</span></td>
@@ -494,7 +595,7 @@ async function pageDrivers(el) {
     ${xs.map(d => `<tr><td>${esc(d.name)}<div class="small muted mono">${esc(d.slug)}</div></td><td><span class="tag">${esc({ homologated: 'homologado', community: 'comunidade', generic: 'genérico' }[d.status] || d.status)}</span></td>
       <td data-l="Dados">${esc((d.data_model || 'qualquer').toUpperCase())}</td><td data-l="Fabricante" class="mono small wrap">${esc(d.manufacturer || '*')}</td><td data-l="Classe" class="mono small wrap">${esc(d.product_class || '*')}</td>
       <td data-l="Origem">${d.source === 'builtin' ? 'embutido' : 'enviado'}</td><td data-l="CPEs">${d.cpes}</td><td class="act">${manage ? dotsBtn(`data-m="${esc(d.slug)}" data-src="${esc(d.source)}"`) : ''}</td></tr>`).join('')}</table>` : empty('Nenhum driver encontrado', '');
-    L.querySelectorAll('[data-m]').forEach(b => b.onclick = e => { const slug = b.dataset.m; openMenu(e, [['Exportar', () => { location.href = `/api/v1/drivers/${encodeURIComponent(slug)}/export`; }],
+    L.querySelectorAll('[data-m]').forEach(b => b.onclick = e => { const slug = b.dataset.m; openMenu(e, [['Exportar', () => download(`/drivers/${encodeURIComponent(slug)}/export`).catch(x => toast(x.message, true))],
       b.dataset.src === 'upload' && ['Apagar', () => confirmBox('Apagar o driver ' + slug + '?', ['As CPEs que o usam voltam para o driver genérico.'], 'Apagar', async () => { await api('/drivers/' + slug, { method: 'DELETE' }); again(); }, true), 'danger']]); }); };
   q.oninput = draw; draw();
   const imp = el.querySelector('#imp');
@@ -553,10 +654,11 @@ async function pageAudit(el) {
 
 async function pageSystem(el) {
   const draw = async () => {
-    const [s, lic] = await Promise.all([api('/system'), api('/license/status')]), m = s.metrics || {}, used = m.disk_free_pct == null ? null : 100 - m.disk_free_pct;
+    const [s, lic, h] = await Promise.all([api('/system'), api('/license/status'), fetch('/api/v1/health', { signal: AbortSignal.timeout(8000) }).then(r => r.json()).catch(() => ({}))]), m = s.metrics || {}, used = m.disk_free_pct == null ? null : 100 - m.disk_free_pct;
     el.innerHTML = `<div class="head"><h2>Sistema</h2></div><div class="grid2"><div class="card"><h3>Servidor</h3><div class="kv">
       <div>Versão</div><div>${esc(s.version)} ${s.commit ? '<span class="mono muted">' + esc(s.commit.slice(0, 7)) + '</span>' : ''}</div>
-      <div>Banco</div><div class="mono">${esc(s.migration)}</div><div>Porta das CPEs</div><div>${esc(s.cwmp_addr)} ${s.cwmp_tls ? '+ HTTPS' : '(HTTP com Digest)'}</div><div>Faixa</div><div>${esc(m.tier)} CPEs</div></div></div>
+      <div>Banco de dados</div><div>${okPill(h.db === 'ok', 'Funcionando', 'Sem resposta')}</div><div>Fila (Redis)</div><div>${okPill(h.redis === 'ok', 'Funcionando', 'Sem resposta')}</div>
+      <div>Estrutura do banco</div><div class="mono">${esc(s.migration)}</div><div>Porta das CPEs</div><div>${esc(s.cwmp_addr)} ${s.cwmp_tls ? '+ HTTPS' : '(HTTP com Digest)'}</div><div>Faixa</div><div>${esc(m.tier)} CPEs</div></div></div>
       <div class="card"><h3>Agora</h3><div class="kv"><div>Informes por minuto</div><div>${esc(m.informs_per_min ?? '—')}</div><div>Na fila</div><div>${esc(m.queue_backlog ?? '—')}</div>
       <div>Disco usado</div><div>${used == null ? '—' : `${used}%<div class="meter ${used > 85 ? 'bad' : ''}"><i style="width:${used}%"></i></div>`}</div></div></div>
       <div class="card"><h3>Licença (Central NQ)</h3><div class="kv">
@@ -570,37 +672,76 @@ async function pageSystem(el) {
   await draw(); every(el, 15000, () => el.querySelector('[data-busy]') ? null : draw());
 }
 
+const device = ua => { const b = [[/Edg\//, 'Edge'], [/OPR\//, 'Opera'], [/Firefox\//, 'Firefox'], [/Chrome\//, 'Chrome'], [/Safari\//, 'Safari']].find(x => x[0].test(ua)), s = [[/Windows/, 'Windows'], [/Android/, 'Android'], [/iPhone|iPad/, 'iPhone ou iPad'], [/Mac OS/, 'Mac'], [/Linux/, 'Linux']].find(x => x[0].test(ua));
+  return (b ? b[1] : 'Outro programa') + (s ? ' no ' + s[1] : ''); };
 async function pageAccount(el) {
-  el.innerHTML = `<div class="head"><h2>Minha conta</h2></div><div class="grid2"><form class="card" id="pw"><h3>Trocar senha</h3>
-    <label>Senha atual</label><input name="current" type="password" required autocomplete="current-password"><label>Nova senha (mínimo 8)</label><input name="new" type="password" minlength="8" required autocomplete="new-password">
-    <label>Repita a nova senha</label><input name="again" type="password" required autocomplete="new-password">
-    <button class="btn primary gap">Trocar senha</button><div id="pm" class="small"></div></form>
-    <form class="card" id="tf"></form></div>`;
+  const TABS = [['dados', 'Meus dados'], ['seguranca', 'Segurança'], ['sessoes', 'Sessões'], ['atividade', 'Atividade']], want = new URLSearchParams(location.search).get('tab'), tab = TABS.some(t => t[0] === want) ? want : 'dados';
+  const again = () => pageAccount(el).catch(e => pageError(el, e, again));
+  const p = await api('/auth/profile');
+  el.innerHTML = `<div class="head"><h2>Minha conta</h2></div>${needs2FA() ? '<div class="banner">Seu perfil exige a verificação em duas etapas. Ligue-a aqui para liberar o resto do painel.</div>' : ''}
+    <div class="tabs">${TABS.map(t => `<a href="?tab=${t[0]}" data-tab="${t[0]}" class="${tab === t[0] ? 'active' : ''}">${t[1]}</a>`).join('')}</div><div id="box"></div>`;
+  el.querySelectorAll('[data-tab]').forEach(a => a.onclick = e => { e.preventDefault(); if (needs2FA()) return; history.replaceState(null, '', '?tab=' + a.dataset.tab); again(); });
+  const box = el.querySelector('#box');
+  ({ dados: accountData, seguranca: accountSecurity, sessoes: accountSessions, atividade: accountActivity })[tab](box, p, again); reveal(box);
+}
+function accountData(el, p) {
+  const pref = themePref();
+  el.innerHTML = `<div class="grid2"><form class="card" id="f"><h3>Meus dados</h3><label for="a-n">Nome</label><input id="a-n" name="name" required maxlength="80" autocomplete="name" value="${esc(ME.name)}">
+      <label for="a-e">E-mail (usado para entrar)</label><input id="a-e" value="${esc(ME.email)}" disabled><div class="kv gap"><div>Conta criada em</div><div>${fmtDate(p.created_at)}</div></div>
+      <button class="btn primary gap">Salvar</button><div id="m"></div></form>
+    <div class="card"><h3>Aparência</h3><p class="muted" style="margin-top:0">Fica guardada na sua conta e vale em qualquer computador.</p>
+      <div class="themes" role="radiogroup" aria-label="Aparência">${[['', 'Automática', 'auto'], ['light', 'Clara', 'light'], ['dark', 'Escura', 'dark']].map(([v, n, c]) => `<label class="theme"><input type="radio" name="theme" value="${v}" ${v === pref ? 'checked' : ''}><i class="swatch ${c}"><b></b><b></b><b></b></i><span>${n}</span></label>`).join('')}</div>
+      <p class="small muted">Automática acompanha o tema do computador ou do celular.</p></div>
+    <div class="card"><h3>Perfil: ${esc(ME.role_name)}</h3><p class="muted" style="margin-top:0">O que você pode fazer. Quem muda isso é quem administra os usuários.</p>
+      <ul class="points">${ME.permissions.map(x => PERMS[x] || x).map(x => `<li>${esc(x[0].toUpperCase() + x.slice(1))}</li>`).join('')}</ul></div></div>`;
+  el.querySelectorAll('[name=theme]').forEach(r => r.onchange = () => chooseTheme(r.value));
+  const f = el.querySelector('#f');
+  f.onsubmit = async e => { e.preventDefault(); const name = f.name.value.trim(), err = await busy(f.querySelector('.btn'), () => api('/auth/me', { method: 'PUT', body: { name } }), 'Salvo');
+    if (err) return msg(el, '#m', err.message); ME.name = name; const me = document.querySelector('.side .me b'), l = document.querySelector('.layout'); if (me) me.textContent = name; if (l) l.dataset.key = JSON.stringify([ME.id, ME.name, ME.role_name, ME.permissions]); };
+}
+function accountSecurity(el, p, again) {
+  el.innerHTML = `<div class="grid2"><form class="card" id="pw"><h3>Trocar senha</h3>${pwField('a-c', 'Senha atual', 'current', 'current-password')}${pwField('a-p', 'Nova senha (mínimo 8)', 'new', 'new-password', 'minlength="8" maxlength="72"')}${pwField('a-r', 'Repita a nova senha', 'again', 'new-password')}
+    <p class="small muted">Ao trocar, as suas outras sessões são encerradas.</p><button class="btn primary">Trocar senha</button><div id="pm"></div></form><form class="card" id="tf"></form></div>`;
   const pw = el.querySelector('#pw'), tf = el.querySelector('#tf');
-  pw.onsubmit = async e => { e.preventDefault(); const d = Object.fromEntries(new FormData(pw)); if (d.new !== d.again) return msg(el, '#pm', 'As senhas novas não conferem.'); delete d.again;
-    const err = await busy(pw.querySelector('.btn'), () => api('/auth/password', { method: 'POST', body: d }), 'Senha trocada'); msg(el, '#pm', err ? err.message : '', !err); if (!err) pw.reset(); };
+  pw.onsubmit = async e => { e.preventDefault(); const d = Object.fromEntries(new FormData(pw)); if (d.new !== d.again) return msg(el, '#pm', 'As senhas novas não conferem.'); if (d.new === d.current) return msg(el, '#pm', 'A senha nova é igual à atual.'); delete d.again;
+    const err = await busy(pw.querySelector('.btn.primary'), () => api('/auth/password', { method: 'POST', body: d }), 'Senha trocada'); msg(el, '#pm', err ? err.message : 'As outras sessões foram encerradas.', !err); if (!err) pw.reset(); };
   const code = '<input id="c" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code" title="6 números">';
-  const send = async (path, text) => { const err = await busy(tf.querySelector('[data-ok]'), async () => { await api(path, { method: 'POST', body: { code: tf.code.value } }); ME = await api('/auth/me'); }, text); if (err) msg(tf, '#m', err.message); else pageAccount(el); };
+  const send = async (path, text) => { const err = await busy(tf.querySelector('[data-ok]'), async () => { await api(path, { method: 'POST', body: { code: tf.code.value } }); ME = await api('/auth/me'); }, text); if (err) msg(tf, '#m', err.message); else route(); };
   if (ME.totp_enabled) {
-    tf.innerHTML = `<h3>Verificação em duas etapas</h3><p>Ligada.</p><label>Código atual do aplicativo, para desligar</label>${code}<button class="btn danger gap" data-ok>Desligar</button><div id="m"></div>`;
-    tf.onsubmit = e => { e.preventDefault(); send('/auth/2fa/disable', 'Desligada'); };
+    tf.innerHTML = `<h3>Verificação em duas etapas</h3><div class="ver-state"><span class="mark good">${I.ok}</span><div class="ver-text"><b>Ligada</b><div class="small muted">O painel pede a senha e um código do seu celular.</div></div></div>
+      ${ME.require_2fa ? '<p class="small muted">Seu perfil exige esta verificação, por isso ela não pode ser desligada.</p>' : `<label for="c">Código atual do aplicativo, para desligar</label>${code}<button class="btn danger gap" data-ok>Desligar</button>`}<div id="m"></div>`;
+    tf.onsubmit = e => { e.preventDefault(); if (!ME.require_2fa) send('/auth/2fa/disable', 'Desligada'); };
     return;
   }
-  tf.innerHTML = `<h3>Verificação em duas etapas</h3><p class="muted">Além da senha, o painel pede um código de um aplicativo autenticador (Google Authenticator, Authy, Microsoft Authenticator).</p><button type="button" class="btn" id="on">Ligar</button><div id="m"></div>`;
+  tf.innerHTML = `<h3>Verificação em duas etapas</h3><p class="muted" style="margin-top:0">Além da senha, o painel pede um código de um aplicativo autenticador (Google Authenticator, Authy, Microsoft Authenticator).</p><button type="button" class="btn ${needs2FA() ? 'primary' : ''}" id="on">Ligar</button><div id="m"></div>`;
   tf.querySelector('#on').onclick = async e => { let r; const err = await busy(e.currentTarget, async () => { r = await api('/auth/2fa/setup', { method: 'POST' }); }); if (err) return msg(tf, '#m', err.message);
-    tf.innerHTML = `<h3>Verificação em duas etapas</h3><ol class="points"><li>No aplicativo, escolha adicionar conta digitando a chave. No celular, <a href="${esc(r.otpauth_url)}">abra direto no aplicativo</a>.</li><li>Digite aqui o código que ele mostrar.</li></ol>
-      <label>Chave</label><div class="copy"><input id="sk" readonly value="${esc(r.secret)}" class="mono"><button type="button" class="btn" data-copy="sk">Copiar</button></div>
-      <label>Código de 6 números</label>${code}<button class="btn primary gap" data-ok>Confirmar</button><div id="m"></div>`;
-    tf.onsubmit = ev => { ev.preventDefault(); send('/auth/2fa/enable', 'Ligada'); }; };
+    tf.innerHTML = `<h3>Verificação em duas etapas</h3><ol class="points"><li>No aplicativo autenticador, adicione uma conta e aponte a câmera para o código abaixo. Se estiver no celular, <a href="${esc(r.otpauth_url)}">abra direto no aplicativo</a>.</li><li>Digite aqui os 6 números que ele mostrar.</li></ol>
+      ${r.qr ? `<img class="qr" src="${esc(r.qr)}" alt="QR code para o aplicativo autenticador">` : ''}<label for="sk">Ou digite a chave no aplicativo</label><div class="copy"><input id="sk" readonly value="${esc(r.secret)}" class="mono"><button type="button" class="btn" data-copy="sk">Copiar</button></div>
+      <label for="c">Código de 6 números</label>${code}<button class="btn primary gap" data-ok>Confirmar</button><div id="m"></div>`;
+    tf.onsubmit = ev => { ev.preventDefault(); send('/auth/2fa/enable', 'Ligada'); }; reveal(tf); tf.code.focus({ preventScroll: true }); };
+}
+function accountSessions(el, p, again) {
+  const others = p.sessions.filter(s => !s.current).length;
+  el.innerHTML = `<div class="card flush"><div class="card-h"><h3>Onde você está conectado</h3>${others ? '<button class="btn small" id="all">Encerrar as outras</button>' : ''}</div><div class="tbl"><table class="fit"><tr class="hd"><th>Aparelho</th><th>IP</th><th>Entrou em</th><th>Último uso</th><th></th></tr>
+    ${p.sessions.map(s => `<tr><td title="${esc(s.user_agent)}">${esc(device(s.user_agent))}</td><td data-l="IP" class="mono">${esc(s.ip)}</td><td data-l="Entrou em">${fmtDate(s.created_at)}</td><td data-l="Último uso">${s.current ? 'agora' : ago(s.last_seen)}</td><td class="act">${s.current ? '<span class="tag">esta sessão</span>' : `<button class="btn small" data-end="${esc(s.id)}">Encerrar</button>`}</td></tr>`).join('')}</table></div></div>
+    <p class="small muted">Uma sessão sem uso termina sozinha em 12 horas. Se não reconhecer alguma, encerre e troque a senha.</p>`;
+  const end = async (b, id) => { const err = await busy(b, () => api('/auth/sessions/' + id, { method: 'DELETE' }), 'Encerrada'); if (err && err.message !== 'auth') toast(err.message, true); again(); };
+  el.querySelectorAll('[data-end]').forEach(b => b.onclick = () => end(b, b.dataset.end));
+  const all = el.querySelector('#all'); if (all) all.onclick = () => end(all, 'others');
+}
+function accountActivity(el, p) {
+  el.innerHTML = `<div class="card flush tbl">${p.activity.length ? `<table class="fit"><tr class="hd"><th>Quando</th><th>O que fez</th><th>CPE</th><th>Detalhe</th><th>IP</th></tr>
+    ${p.activity.map(a => `<tr><td>${fmtDate(a.created_at)}</td><td>${esc(ACTIONS[a.action] || a.action)}${a.status === 'success' ? '' : ' <span class="pill failed">falhou</span>'}</td><td>${a.cpe_id ? cpeLabel(a) : ''}</td><td class="wrap muted">${esc([human(a.new_value), a.error_detail].filter(Boolean).join(' · '))}</td><td class="mono muted">${esc(a.ip)}</td></tr>`).join('')}</table>` : empty('Nenhuma atividade ainda', '')}</div>
+    <p class="small muted">Suas 30 ações mais recentes.</p>`;
 }
 
 // ---------- Modo Campo (celular do técnico) ----------
 function fieldMode() {
   document.title = 'Campo · QuasarACS';
-  $app.innerHTML = `<div class="field"><div class="toolbar" style="justify-content:space-between"><span class="brand">${LOGO}QuasarACS · Campo</span>
-    ${can('cpes.view') ? '<a href="/" data-go>Painel</a>' : '<a href="#" id="lo">Sair</a>'}</div>
+  $app.innerHTML = `<div class="field"><div class="toolbar" style="justify-content:space-between"><span class="brand">${LOGO}</span>
+    <span class="who-a"><button type="button" class="link" data-theme-next></button>${can('cpes.view') ? '<a href="/" data-go>Painel</a>' : '<a href="/conta" data-go>Minha conta</a><a href="#" id="lo">Sair</a>'}</span></div>
     <input id="q" type="search" aria-label="Buscar CPE" placeholder="Serial da etiqueta, login PPPoE ou MAC" autocapitalize="off" autocorrect="off"><div id="r" class="gap"></div></div>`;
-  const lo = document.getElementById('lo'); if (lo) lo.onclick = e => { e.preventDefault(); logout(); };
+  themeLabels(); const lo = document.getElementById('lo'); if (lo) lo.onclick = e => { e.preventDefault(); logout(); };
   const q = document.getElementById('q'), R = document.getElementById('r'); let t, turn = 0; q.focus();
   const hint = '<p class="muted small">Digite pelo menos 4 caracteres.</p>'; R.innerHTML = hint;
   const find = async () => { const mine = ++turn, v = q.value.trim(); if (v.length < 4) { R.innerHTML = hint; return; }
@@ -692,7 +833,7 @@ async function setBackup(el) {
       <div class="kv"><div>Último envio aceito</div><div>${fmtDate(c.last_ok_at)}</div><div>Última tentativa</div><div>${fmtDate(c.last_try_at)}</div>
       ${c.last_error ? `<div>Erro</div><div class="err">${esc(c.last_error)}</div>` : ''}</div>
       <div class="actions" style="margin-top:12px">${b.central ? '<button class="btn" id="send">Enviar agora para a Central</button>' : ''}
-        <a class="btn" href="/api/v1/backup/config/export">Baixar arquivo</a></div><div id="cm"></div>
+        <button type="button" class="btn" id="dl" data-free>Baixar arquivo</button></div><div id="cm"></div>
       <h3 style="margin-top:22px">Restaurar de um arquivo</h3><p class="small muted">Nada é apagado: o que está no arquivo é criado ou atualizado.</p>
       <input type="file" id="file" accept=".json,application/json">
       <label class="check"><input type="checkbox" id="sec" checked> Restaurar senha do ACS e segredos (S3, NetQuasar)</label>
@@ -713,6 +854,7 @@ async function setBackup(el) {
       <div id="m"></div>
       ${l ? `<p class="small ${l.ok ? 'muted' : 'err'}">Último envio: ${fmtDate(l.at)} — ${l.ok ? `ok, ${esc(l.key)} (${fmtBytes(l.size)})${l.pruned ? ', ' + l.pruned + ' antigos apagados' : ''}` : esc(l.error)}</p>` : ''}
       <div id="list"></div></form></div>`;
+  el.querySelector('#dl').onclick = e => downloadBtn(e.currentTarget, () => '/backup/config/export');
   const send = el.querySelector('#send');
   if (send) send.onclick = async () => { const err = await busy(send, () => api('/backup/config/send', { method: 'POST' }), 'Enviado'); if (err) msg(el, '#cm', err.message); else setBackup(el); };
   el.querySelector('#imp').onclick = () => { const fl = el.querySelector('#file').files[0]; if (!fl) return msg(el, '#im', 'Escolha o arquivo.');

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 
@@ -98,12 +97,17 @@ func (s *Server) clientIP(r *http.Request) string {
 // Handler monta as rotas.
 func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
-	r.Use(middleware.Recoverer)
+	r.Use(recoverer)
 	r.Use(securityHeaders)
 	r.Use(s.panelGate)
 	r.Get("/api/health", s.health) // endereço padrão dos produtos Origem (monitor, Central, instalador)
 	r.Head("/api/health", s.health)
 	r.Route("/api/v1", func(r chi.Router) {
+		notFound := func(w http.ResponseWriter, r *http.Request) {
+			fail(w, http.StatusNotFound, "not_found", "Este endereço não existe nesta versão do sistema.")
+		}
+		r.NotFound(notFound)
+		r.MethodNotAllowed(notFound)
 		r.Get("/health", s.health)
 		r.Get("/notice", s.notice)
 		r.Get("/setup/status", s.setupStatus)
@@ -120,6 +124,9 @@ func (s *Server) Handler() http.Handler {
 			r.Group(func(r chi.Router) {
 				r.Use(s.requireUser)
 				r.Get("/auth/me", s.me)
+				r.Put("/auth/me", s.updateMe)
+				r.Get("/auth/profile", s.profile)
+				r.Delete("/auth/sessions/{id}", s.endSession)
 				r.Post("/auth/password", s.changePassword)
 				r.Post("/auth/2fa/setup", s.totpSetup)
 				r.Post("/auth/2fa/enable", s.totpEnable)
@@ -128,6 +135,7 @@ func (s *Server) Handler() http.Handler {
 
 				r.With(s.perm("cpes.view")).Get("/dashboard", s.dashboard)
 				r.With(s.perm("cpes.view")).Get("/cpes", s.listCPEs)
+				r.With(s.perm("cpes.view")).Get("/cpes/export", s.exportCPEs)
 				r.With(s.perm("cpes.view")).Get("/cpes/lookup", s.cpeLookup)
 				r.With(s.perm("cpes.view")).Get("/cpes/{id}", s.getCPE)
 				r.With(s.perm("cpes.view")).Get("/cpes/{id}/metrics", s.cpeMetrics)
@@ -139,6 +147,7 @@ func (s *Server) Handler() http.Handler {
 				r.With(s.perm("cpes.view")).Post("/cpes/{id}/tasks", s.createTask) // permissão por tipo dentro
 				r.With(s.perm("cpes.view")).Put("/cpes/{id}/favorite", s.setFavorite(true))
 				r.With(s.perm("cpes.view")).Delete("/cpes/{id}/favorite", s.setFavorite(false))
+				r.With(s.perm("cpes.link")).Put("/cpes/{id}/notes", s.setNotes)
 				r.With(s.perm("cpes.link")).Put("/cpes/{id}/link", s.linkCPE)
 				r.With(s.perm("cpes.delete")).Delete("/cpes/{id}", s.deleteCPE)
 				r.With(s.perm("field.use")).Get("/field/search", s.fieldSearch)
@@ -215,7 +224,12 @@ func (s *Server) licenseGate(next http.Handler) http.Handler {
 
 func (s *Server) requireUser(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u := s.sessionUser(r)
+		u, err := s.sessionUser(r)
+		if err != nil {
+			logErr("sessão", err)
+			fail(w, http.StatusServiceUnavailable, "db", msgDBDown)
+			return
+		}
 		if u == nil {
 			fail(w, http.StatusUnauthorized, "unauthenticated", "Faça login.")
 			return
@@ -223,6 +237,10 @@ func (s *Server) requireUser(next http.Handler) http.Handler {
 		if r.Method != http.MethodGet && r.Header.Get("X-QACS") != "1" {
 			// proteção extra contra CSRF (além do SameSite=Strict): só a interface manda este cabeçalho
 			fail(w, http.StatusForbidden, "csrf", "Pedido sem o cabeçalho X-QACS.")
+			return
+		}
+		if u.Require2FA && !u.TOTP && !strings.HasPrefix(r.URL.Path, "/api/v1/auth/") {
+			fail(w, http.StatusForbidden, "2fa_required", "Seu perfil exige a verificação em duas etapas. Ligue-a em Minha conta para continuar.")
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey, u)))
@@ -270,14 +288,22 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, code, out)
 }
 
-func (s *Server) needsSetup(ctx context.Context) bool {
+// needsSetup: nenhum usuário ainda. Banco sem resposta é erro, não "sem usuários": senão o painel ofereceria criar
+// um administrador num servidor já em uso.
+func (s *Server) needsSetup(ctx context.Context) (bool, error) {
 	var n int
-	_ = s.St.DB.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&n)
-	return n == 0
+	err := s.St.DB.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&n)
+	return err == nil && n == 0, err
 }
 
 func (s *Server) setupStatus(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"needs_setup": s.needsSetup(r.Context()), "version": buildinfo.Version})
+	needs, err := s.needsSetup(r.Context())
+	if err != nil {
+		logErr("setupStatus", err)
+		fail(w, http.StatusServiceUnavailable, "db", msgDBDown)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"needs_setup": needs, "version": buildinfo.Version})
 }
 
 func (s *Server) licenseStatus(w http.ResponseWriter, r *http.Request) {
@@ -326,7 +352,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var n int
-	_ = tx.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&n)
+	must(tx.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&n))
 	if n > 0 {
 		fail(w, http.StatusConflict, "already_done", "A configuração inicial já foi feita. Entre com seu usuário.")
 		return
@@ -342,13 +368,13 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.St.Get(ctx, store.KeyACSUser, "") == "" {
-		_ = s.St.Set(ctx, store.KeyACSUser, "acs")
-		_ = s.St.SetSecret(ctx, store.KeyACSPass, secret.RandomString(20))
+		must(s.St.Set(ctx, store.KeyACSUser, "acs"))
+		must(s.St.SetSecret(ctx, store.KeyACSPass, secret.RandomString(20)))
 		if s.OnACSChange != nil {
 			s.OnACSChange()
 		}
 	}
-	_ = s.St.Set(ctx, store.KeySetupDone, "1")
+	must(s.St.Set(ctx, store.KeySetupDone, "1"))
 	s.St.Audit(ctx, "user", in.Name+" <"+in.Email+">", s.clientIP(r), "setup.first_admin", nil, nil, "success", "")
 	_ = s.createSession(ctx, w, r, id)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -380,6 +406,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	var totpEnc []byte
 	err := s.St.DB.QueryRow(ctx, `SELECT id, password_hash, active, totp_enabled, totp_secret_enc FROM users WHERE lower(email)=lower($1)`,
 		strings.TrimSpace(in.Email)).Scan(&id, &hash, &active, &totpOn, &totpEnc)
+	if err != nil && !isNoRows(err) {
+		logErr("login", err)
+		fail(w, http.StatusServiceUnavailable, "db", msgDBDown)
+		return
+	}
 	if err != nil {
 		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(in.Password)) // mesmo tempo com e sem usuário
 		s.St.Audit(ctx, "user", in.Email, ip, "auth.login", nil, nil, "error", "usuário não existe")
@@ -434,8 +465,8 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	u := userOf(r)
 	var hash string
-	if err := s.St.DB.QueryRow(r.Context(), `SELECT password_hash FROM users WHERE id=$1`, u.ID).Scan(&hash); err != nil ||
-		bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Current)) != nil {
+	must(s.St.DB.QueryRow(r.Context(), `SELECT password_hash FROM users WHERE id=$1`, u.ID).Scan(&hash))
+	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(in.Current)) != nil {
 		fail(w, 400, "invalid_password", "Senha atual incorreta.")
 		return
 	}
@@ -444,7 +475,9 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "bad_request", err.Error())
 		return
 	}
-	_, _ = s.St.DB.Exec(r.Context(), `UPDATE users SET password_hash=$2, updated_at=now() WHERE id=$1`, u.ID, nh)
+	mustExec(s.St.DB.Exec(r.Context(), `UPDATE users SET password_hash=$2, updated_at=now() WHERE id=$1`, u.ID, nh))
+	// quem estava dentro com a senha antiga sai; a sessão de quem trocou continua
+	mustExec(s.St.DB.Exec(r.Context(), `DELETE FROM sessions WHERE user_id=$1 AND token_hash<>$2`, u.ID, currentSession(r)))
 	s.audit(r, "user.password_changed", nil, nil, "success", "")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -456,8 +489,9 @@ func (s *Server) totpSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sec := NewTOTPSecret()
-	_, _ = s.St.DB.Exec(r.Context(), `UPDATE users SET totp_secret_enc=$2 WHERE id=$1`, u.ID, s.St.Box.SealString(sec))
-	writeJSON(w, http.StatusOK, map[string]string{"secret": sec, "otpauth_url": otpauthURL(sec, u.Email)})
+	mustExec(s.St.DB.Exec(r.Context(), `UPDATE users SET totp_secret_enc=$2 WHERE id=$1`, u.ID, s.St.Box.SealString(sec)))
+	link := otpauthURL(sec, u.Email)
+	writeJSON(w, http.StatusOK, map[string]string{"secret": sec, "otpauth_url": link, "qr": qrDataURL(link)})
 }
 
 func (s *Server) totpEnable(w http.ResponseWriter, r *http.Request) {
@@ -473,7 +507,7 @@ func (s *Server) totpEnable(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "totp_invalid", "Código inválido. Confira a hora do celular e tente de novo.")
 		return
 	}
-	_, _ = s.St.DB.Exec(r.Context(), `UPDATE users SET totp_enabled=true, updated_at=now() WHERE id=$1`, u.ID)
+	mustExec(s.St.DB.Exec(r.Context(), `UPDATE users SET totp_enabled=true, updated_at=now() WHERE id=$1`, u.ID))
 	s.audit(r, "user.2fa_enabled", nil, nil, "success", "")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -484,14 +518,18 @@ func (s *Server) totpDisable(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = decode(r, &in)
 	u := userOf(r)
+	if u.Require2FA {
+		fail(w, 400, "2fa_required", "Seu perfil exige a verificação em duas etapas; ela não pode ser desligada.")
+		return
+	}
 	var enc []byte
-	_ = s.St.DB.QueryRow(r.Context(), `SELECT totp_secret_enc FROM users WHERE id=$1`, u.ID).Scan(&enc)
+	must(s.St.DB.QueryRow(r.Context(), `SELECT totp_secret_enc FROM users WHERE id=$1`, u.ID).Scan(&enc))
 	sec, err := s.St.Box.OpenString(enc)
 	if err != nil || !TOTPValid(sec, in.Code) {
 		fail(w, 400, "totp_invalid", "Código inválido.")
 		return
 	}
-	_, _ = s.St.DB.Exec(r.Context(), `UPDATE users SET totp_enabled=false, totp_secret_enc=NULL, updated_at=now() WHERE id=$1`, u.ID)
+	mustExec(s.St.DB.Exec(r.Context(), `UPDATE users SET totp_enabled=false, totp_secret_enc=NULL, updated_at=now() WHERE id=$1`, u.ID))
 	s.audit(r, "user.2fa_disabled", nil, nil, "success", "")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
