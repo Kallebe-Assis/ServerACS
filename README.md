@@ -94,13 +94,13 @@ chama as CPEs (Connection Request) quando alguém pede uma ação.
 
 ## 3. Primeiros passos: do servidor vazio à primeira CPE
 
-1. **Na Central NQ**, tela **Projetos**: cadastrar o QuasarACS com o repositório do GitHub e o token. Clicar em
-   **Identificar**: a Central lê o `nq-project.json` e preenche pacote, scripts, pasta (`/opt/quasaracs`), porta
-   (`8090`) e imagem (`ghcr.io/kallebe-assis/serveracs`).
-2. Vincular o projeto ao plano ou ao cliente e cadastrar o servidor (VM Debian 12, de preferência).
-3. **Instalar**. A Central envia o instalador, a imagem, o token do registro e a chave de licença. O instalador
-   verifica o servidor, instala o Docker se faltar, gera senhas e chaves, sobe os containers e espera o painel
-   responder.
+1. **Preparar a VM** e testar a rede (§16.9): Debian 12, 2 vCPU, 4 GB, 40 GB, SSH liberado para a Central.
+2. **Cadastrar o projeto** na Central: **Projetos** → **Novo projeto**, repositório `Kallebe-Assis/ServerACS`, token
+   vazio (o repositório é público), **Identificar**, conferir com a tabela da §16.10 e **Cadastrar projeto**. Se ele já
+   está na lista: menu de ações → **Verificar agora**.
+3. **Vincular** o projeto ao plano ou ao cliente, **cadastrar o servidor** (IP, SSH, tipo de máquina, porta `8090`) e
+   **Instalar**. O instalador verifica o servidor, instala o Docker se faltar, gera senhas e chaves, sobe os
+   containers e espera o painel responder. Se algo falhar, a própria tela diz a causa e o que fazer (§16.11).
 4. Abrir `http://<ip-da-vm>:8090`. Aparece o **assistente do primeiro acesso**: criar o administrador. Ao terminar,
    o sistema cria as **credenciais do ACS** (usuário `acs` e uma senha aleatória de 20 caracteres) e abre a tela
    **Adoção**.
@@ -673,8 +673,9 @@ Verifica sem alterar nada e imprime uma linha `::check::` por item. Qualquer fal
 | Init | systemd | outro (backup vai para o cron) | — |
 | Portas CWMP e painel | livres ou já desta instalação | — | ocupadas por outro programa |
 | Central NQ (`/healthz`) | responde | — | não responde |
-| Registro de imagens | responde | — | sem rede/DNS |
-| Docker | ≥ 20 ou será instalado | versão antiga | ausente e get.docker.com inacessível |
+| Rede | gateway, internet e DNS funcionando | IPv6 anunciado sem saída (usa só IPv4) | sem gateway, gateway mudo (VLAN/bridge), sem NAT ou DNS parado: diz qual |
+| Registro de imagens | responde | não responde (a imagem virá da Release) | — |
+| Docker | ≥ 20 ou será instalado | versão antiga, ou get.docker.com sem resposta (usa o do Debian/Ubuntu) | — |
 | Instalação existente | banco, senhas e chaves serão mantidos | — | — |
 
 ### 16.3 `install.sh install` (também reinstala)
@@ -703,7 +704,7 @@ O painel roda num container **sem acesso ao Docker**. Ele só grava um pedido (a
 feitas pela Central também aparecem ali.
 
 ### 16.5 Outras ações e arquivos
-- `status` (versão, containers, saúde) e `restart`.
+- `status` (versão, containers, saúde), `restart`, `diagnose` (só mostra a causa e o que fazer) e `repair` (§16.11).
 - Trava contra duas execuções ao mesmo tempo (`/run/lock/qacs-<pasta>.lock`, espera até 10 min).
 - Log de cada execução em `/var/log/quasaracs/<ação>-<data>.log` (guarda 30).
 - Recusa pastas perigosas (`/`, `/opt`, `/usr`, `/var/lib/docker`…).
@@ -717,7 +718,10 @@ feitas pela Central também aparecem ali.
 | `/opt/quasaracs/backups/` | Backups do banco (`.dump`) |
 | `/opt/quasaracs/atualizacao/` | Pedido e andamento da atualização pelo painel |
 | `/opt/quasaracs/Caddyfile` | Só com domínio |
+| `/opt/quasaracs/instalador/` | Cópia do instalador: diagnosticar, reparar e desinstalar funcionam sem a Central |
+| `/var/backups/quasaracs/` | Cópia do `.env` que funcionou por último e o que foi guardado antes de "apagar tudo" (600) |
 | `/usr/local/bin/quasaracs` | Comando de manutenção |
+| `quasaracs-ao-ligar.service` | Ao ligar o servidor, repara uma atualização que tenha sido interrompida |
 | `quasaracs-backup.timer` | Backup diário às 02:40 (+ até 30 min aleatórios), guarda 7 diários |
 
 ### 16.6 Comando de manutenção
@@ -725,18 +729,24 @@ feitas pela Central também aparecem ali.
 ```
 quasaracs status                 versão, faixa, containers e saúde
 quasaracs logs [serviço]         segue o log (padrão: api; também cwmp, worker, postgres, redis)
+quasaracs diagnostico            mostra o que está errado, a causa e o que fazer (não altera nada)
+quasaracs reparar                recupera o que faltar e sobe de novo, com os dados mantidos
 quasaracs restart
 quasaracs backup                 backup manual do banco (e envio ao S3, se ligado em Configurações → Backup)
 quasaracs backup-upload ARQUIVO  envia um backup já feito para o S3
 quasaracs backups                lista os backups
+quasaracs restaurar ARQUIVO      volta o banco para um backup (guarda o atual antes; se falhar, nada muda)
 quasaracs reset-password EMAIL   nova senha para um usuário
 quasaracs version
+quasaracs desinstalar [--apagar-tudo] [--sem-copia]
 ```
 
 ### 16.7 Desinstalar
 `uninstall.sh` **mantém os dados por padrão**: para e remove os containers e deixa os volumes (banco, Redis) e a
-pasta com `.env` e backups. `uninstall.sh --apagar-tudo` remove também volumes, pasta, imagens, comando e serviços. O
-backup diário e a atualização pelo painel são desligados nos dois casos.
+pasta com `.env` e backups. **Instalar** de novo volta como estava. `quasaracs desinstalar --apagar-tudo` remove também
+volumes, pasta, imagens, comando e serviços, mas antes guarda o banco e as chaves em
+`/var/backups/quasaracs/removido-<data>/`; se não conseguir guardar, não apaga nada. `--sem-copia` dispensa essa cópia
+(não tem volta). O backup diário e a atualização pelo painel são desligados nos dois casos.
 
 ### 16.8 Sem a Central (só com o repositório)
 ```
@@ -747,6 +757,92 @@ sudo bash ServerACS/scripts/desinstalar.sh    # mantém os dados; REMOVER_DADOS=
 ```
 Usa a imagem pronta do commit; se ela não existir, compila no servidor. **Sem chave de licença o painel fica
 bloqueado**: para uso normal, instale pela Central.
+
+### 16.9 Preparar a VM e testar a rede
+No Proxmox, prefira **VM** a LXC (o Docker em LXC exige Nesting). Deixe um IP fixo e, na VM, como root:
+
+```
+ping -c 2 GATEWAY
+for h in github.com ghcr.io get.docker.com download.docker.com registry-1.docker.io deb.debian.org; do
+  curl -s -o /dev/null --connect-timeout 5 https://$h && echo "$h ok" || echo "$h FALHOU"
+done
+```
+
+(`ping github.com` não serve de teste: o GitHub não responde ping.) O instalador faz a mesma conferência e aponta o item:
+
+| O que aparece | Causa provável | O que fazer |
+|---|---|---|
+| O gateway não responde | VLAN (tag) ou bridge errada na placa da VM, máscara errada ou IP repetido | Conferir a placa no Proxmox: `qm config ID` (campo `net0`, `tag=`) |
+| O gateway responde, mas nada volta da internet | Falta NAT ou liberação para o IP da VM no roteador | MikroTik: `/ip firewall nat add chain=srcnat src-address=IP-DA-VM action=src-nat to-addresses=IP-PÚBLICO` |
+| Há internet, mas não resolve nomes | DNS errado | Corrigir `/etc/resolv.conf` |
+| Só alguns endereços falham (docker.com, debian.org) | IPv6 anunciado, mas sem saída | O instalador passa a usar IPv4 sozinho. Para desligar o IPv6: `net.ipv6.conf.all.disable_ipv6=1` em `/etc/sysctl.d/` |
+| A Central não alcança a VM | IP interno sem rota até a Central, ou SSH de root bloqueado | Conferir rota/VPN e a porta 22; `PermitRootLogin yes` ou usuário com sudo no cadastro |
+| `Central NQ` não respondeu | A VM não sai até o endereço da Central | Liberar a saída; sem a Central não há licença |
+
+**CPEs atrás de NAT:** o ACS precisa ver o IP real da CPE. Se o roteador troca o endereço de origem do CGNAT, crie uma
+exceção para o destino IP da VM.
+
+### 16.10 Cadastro do projeto na Central
+Depois de **Identificar**, confira:
+
+| Campo | Valor |
+|---|---|
+| Nome do projeto | `QuasarACS` (exatamente assim: a licença depende do nome) |
+| O que vai para o servidor | Pacote anexado à Release do GitHub, arquivo `*installer.tar.gz` |
+| Imagem Docker | `ghcr.io/kallebe-assis/serveracs` |
+| Instalar / atualizar | `install.sh` nos dois, com o argumento `install` ou `update` |
+| Desinstalar | `uninstall.sh`, sem argumento (mantém os dados) |
+| Pasta e porta | `/opt/quasaracs` e `8090` |
+
+O número de versão da Central (1.1.x) é o dela; o do ACS (0.3.x) aparece no painel. O que identifica a versão nos dois é
+o **commit**.
+
+| Erro no cadastro | O que fazer |
+|---|---|
+| **Identificar** não encontra o repositório | Conferir `dono/repositório`; se o repositório virou privado, gravar um token com leitura de Contents e `read:packages` |
+| A versão nova não aparece | A geração no GitHub leva uns 3 minutos: ver a aba **Actions** do repositório; depois, **Verificar agora** |
+| **Instalar** não aparece no servidor | O projeto não está vinculado ao cliente (ou ao plano) dele |
+| Instalou, mas o painel mostra **Acesso suspenso** | Nome do projeto diferente de `QuasarACS`, licença bloqueada, ou a VM sem acesso à Central |
+
+### 16.11 Quando algo dá errado
+Todo erro mostra, na tela da Central: **o que houve**, **causa provável**, **o que fazer**, **em que situação o servidor
+ficou** e onde está o registro completo. Repetir a mesma ação é sempre seguro: ela continua de onde parou.
+
+| Falha | O que o sistema faz sozinho | Se não bastar |
+|---|---|---|
+| **Instalar** | | |
+| get.docker.com fora do ar | Usa o Docker do Debian/Ubuntu e baixa o compose do GitHub (conferido por sha256) | Instalar o Docker à mão e repetir |
+| `apt` ocupado ou quebrado (VM nova se atualizando) | Espera a trava, conserta o `dpkg` e tenta 3 vezes, a última só por IPv4 | `apt-get update` mostra o motivo |
+| Registro de imagens fora do ar | Baixa a imagem da Release (conferida por sha256); banco e fila, do espelho `mirror.gcr.io` | Esperar e repetir |
+| Porta ocupada | Não altera nada e diz qual programa usa a porta | Parar o programa ou trocar a porta |
+| Containers não sobem | Tenta de novo, recriando | `quasaracs diagnostico` |
+| Docker com a porta presa a um container que não existe mais | Reinicia o Docker, se não houver containers de outros programas | `systemctl restart docker` e **Instalar** |
+| `.env` perdido ou incompleto | Recupera da cópia em `/var/backups/quasaracs` | Devolver o `.env` original; sem ele, o instalador para e não toca no banco |
+| **Atualizar** | | |
+| Backup do banco falha | Tenta 2 vezes; sem backup, não atualiza | Conferir disco e banco |
+| Pouco disco | Apaga imagens antigas; com menos de 1 GB, não começa | Aumentar o disco |
+| Versão não baixa, não sobe ou é interrompida | Volta para a anterior; se o banco já mudou, restaura o backup | `quasaracs reparar` |
+| A conexão da Central cai no meio | O servidor termina o trabalho sozinho | Ver com `quasaracs status` |
+| Queda de energia no meio | Ao ligar, o servidor percebe e se repara; se a versão nova não subir, volta para a anterior | `quasaracs reparar` |
+| **Desinstalar** | | |
+| Docker parado | Liga o Docker; se não subir, não altera nada | `journalctl -u docker` |
+| Compose ou `.env` danificado | Remove os containers um a um | — |
+| Não consegue copiar o banco antes de "apagar tudo" | Não apaga nada e religa o sistema | Corrigir, ou `--sem-copia` se os dados não importam |
+| Rodar de novo sem nada instalado | Avisa que não há o que remover | — |
+
+**No servidor, a ordem é sempre:** `quasaracs diagnostico` → `quasaracs reparar` → **Instalar** na Central (mantém os
+dados) → `quasaracs restaurar ARQUIVO`, se o problema for no banco.
+
+**Recuperar depois de apagar tudo** (troque a data pela da pasta):
+```
+mkdir -p /opt/quasaracs
+cp /var/backups/quasaracs/removido-DATA/env /opt/quasaracs/.env     # antes de instalar: traz as chaves de volta
+# agora, na Central: Instalar
+quasaracs restaurar /var/backups/quasaracs/removido-DATA/banco.dump
+```
+
+**O que não tem plano B:** perder a VM inteira sem backup fora dela. Ligue o envio ao S3 em Configurações → Backup e
+guarde o `.env` em outro lugar: sem a `QACS_DATA_KEY`, as senhas gravadas nas CPEs não podem ser lidas.
 
 ---
 
@@ -951,7 +1047,8 @@ Respostas de erro: `{"error": "<código>", "message": "<texto para mostrar>"}`. 
 | Backup no S3 com erro | Chave, bucket ou região errados; relógio do servidor fora | Configurações → Backup → **Testar** mostra a resposta do S3 |
 | NetQuasar não recebe os alertas | Endereço ou segredo diferentes dos dois lados | Configurações → NetQuasar → **Enviar teste**; "falhando" mostra o último erro |
 | Esqueci a senha | — | `quasaracs reset-password email@dominio` |
-| Atualização falhou | Nova versão não respondeu | O instalador já voltou sozinho; ver o log em `/var/log/quasaracs/` e o backup em `/opt/quasaracs/backups/` |
+| Instalar, atualizar ou desinstalar falhou | A tela da operação diz a causa e a situação do servidor | Ver a §16.11; registro em `/var/log/quasaracs/` |
+| O sistema não abre depois de mexer no servidor | `.env`, compose ou container danificado | `quasaracs diagnostico` e `quasaracs reparar` |
 
 ---
 
@@ -965,6 +1062,10 @@ real.**
 painel, retenção, backup, NetQuasar); backup de configuração na Central e do banco no S3; integração com o NetQuasar
 (lado do ACS); limite de sessões na porta CWMP; simulador de CPEs e teste de carga (§18), que achou e corrigiu a
 ordem das mensagens no worker.
+
+**Recuperação de falhas (29/12/2026):** plano B e explicação em cada erro de instalar, atualizar e desinstalar;
+`diagnostico`, `reparar` e `restaurar` (§16.11). As falhas foram provocadas no mesmo ambiente
+simulado descrito abaixo, não numa VM de verdade.
 
 **v0.3.N (28/12/2026):** cada commit vira uma versão; `/api/health`; atualização pelo painel com ou sem token;
 visual do padrão v1.1.0; favoritas; instalação só com o repositório. Instalar, reinstalar, atualizar (pela Central e

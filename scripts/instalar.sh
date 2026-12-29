@@ -7,6 +7,7 @@
 # aleatórias em /opt/quasaracs. Usa a imagem pronta deste commit; se ela não existir, compila aqui mesmo.
 # A Central NQ não usa este arquivo: ela baixa o pacote da Release e roda o install.sh.
 set -Eeuo pipefail
+trap 'echo "::error:: Falhou antes de instalar (linha $LINENO): $BASH_COMMAND"; echo "::info:: O que fazer: confira a internet do servidor (getent hosts github.com) e rode de novo; nada foi alterado no QuasarACS."' ERR
 [[ $(id -u) -eq 0 ]] || { echo "::error:: Rode como root (sudo)."; exit 1; }
 ACTION="${1:-install}"
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -43,4 +44,5 @@ if [[ -n "${BUILD:-}" ]]; then
     --build-arg BUILD_TIME="$(g log -1 --format=%cI)" --build-arg LICENSE_ENFORCE=true "$SRC" >/dev/null
   docker save "$NQ_IMAGE" | gzip -1 >"$TMP/image.tar.gz"; export QACS_IMAGE_TAR="$TMP/image.tar.gz"
 fi
+trap - ERR # daqui em diante quem explica é o install.sh
 bash "$TMP/install.sh" "$ACTION"
