@@ -116,13 +116,18 @@ chama as CPEs (Connection Request) quando alguém pede uma ação.
 ## 4. Como é usar a interface
 
 - **Menu lateral** com as telas que o seu perfil pode ver. Embaixo: seu nome, seu perfil e **Sair**.
-- No celular o menu vira uma linha no topo.
+- No celular o menu abre pelo botão no topo e cada linha de tabela vira um bloco, sem rolagem para o lado.
 - Visual do padrão dos painéis Origem (v1.1.0): tema escuro neutro com uma cor de destaque; cor de estado só no que
   pede atenção. HTML, CSS e JavaScript ficam dentro do binário (`ui.js` = peças comuns; `app.js` = telas).
 - **Janelas** ocupam 75% da tela, com os dados em colunas; confirmações são pequenas e dizem o que vai acontecer.
 - **Segurar para confirmar** nas ações delicadas (reiniciar CPE, gerar senha nova do ACS, desativar usuário, zerar 2FA,
-  apagar driver, restaurar backup): só acontece quando a barra enche; soltar antes cancela.
+  apagar CPE ou driver, remover token, restaurar backup): só acontece quando a barra enche; soltar antes cancela.
 - O **próprio botão** mostra o andamento e termina em sucesso ou erro, com a explicação ao lado.
+- **Menu ⋮** junta as ações de cada linha e da CPE; a busca abre pelo ícone; enquanto carrega, aparece o formato da tela.
+- **Atualiza sozinho**: Painel, CPEs, Alertas e a tela da CPE a cada 30 s, Sistema a cada 15 s e Adoção a cada 5 s. Para
+  depois de 30 minutos sem ninguém mexer, para uma tela esquecida não manter a sessão aberta.
+- Eventos, auditoria e resultados de ações aparecem em português, sem código nem JSON. Se uma tela não carrega, ela diz
+  o motivo e tem **Tentar de novo**.
 - **Coração** na lista e na tela da CPE marca favoritas (de cada usuário; filtro *Favoritas*).
 - **Aviso no topo, para todos os logados:** enquanto o servidor atualiza, as alterações ficam pausadas e só a leitura
   continua. "Sem conexão" só aparece quando o servidor realmente não responde.
@@ -149,23 +154,27 @@ a cada 10 minutos por IP. Mensagem igual para e-mail inexistente e senha errada.
 
 ### 5.3 Painel (`/`)
 Números do parque: **CPEs**, **Online** (inclui as de sinal crítico), **Sinal crítico**, **Offline**, **Sem
-vínculo**, **Informes por minuto** e **Fila** (mensagens esperando o worker). Tabela **Por fabricante** (10 maiores).
-Sem nenhuma CPE ainda, mostra um aviso que leva para **Adoção**.
+vínculo**, **Alertas abertos**, **Informes por minuto** e **Na fila** (mensagens esperando o worker). Cada número abre a
+lista correspondente. Abaixo, os 8 alertas mais importantes e **Por fabricante** (10 maiores, sem diferenciar maiúsculas;
+clicar filtra a lista). Sem nenhuma CPE ainda, mostra um aviso que leva para **Adoção**.
 
 ### 5.4 CPEs (`/cpes`)
 Lista paginada (50 por página, mais recentes primeiro). Colunas: situação, serial, fabricante e modelo, login PPPoE,
 assinante, sinal RX, IP do último informe, último informe.
 
-- **Busca** (com pausa de 0,3 s): serial, login PPPoE, MAC WAN, IP do informe, IP WAN, modelo ou nome do assinante.
+- **Busca** (com pausa de 0,3 s): serial, login PPPoE, MAC WAN, IP do informe, IP WAN, fabricante,
+  modelo ou nome do assinante.
 - **Filtro**: Todas, Online, Sinal crítico, Offline, Sem vínculo, Driver genérico.
-- Clicar na linha abre os detalhes.
+- **Ordenar**: clicar no título da coluna (cresce, decresce, volta ao padrão).
+- Busca, filtro, ordem e página ficam no endereço: dá para salvar o link, e **← CPEs** volta para a mesma lista.
+- Clicar na linha abre os detalhes. O **⋮** tem sincronizar, ping, traceroute, copiar serial, vincular, reiniciar e apagar.
 - **Sincronizar a lista** (com `cpes.sync`): pede "Sincronizar agora" para todas as CPEs da busca e do filtro atuais,
   até 500 por vez. CPE que já tem uma sincronização esperando não ganha outra. As que têm credenciais de Connection
   Request são chamadas em segundo plano (5 ao mesmo tempo, cerca de 10 por segundo); as outras sincronizam no
   próximo informe.
 
 ### 5.4.1 Alertas (`/alertas`)
-Abas **Abertos** e **Fechados (30 dias)**, filtro por tipo. Cada linha: tipo (vermelho = crítico, amarelo =
+Abas **Abertos**, **Fechados (30 dias)** e **Regras**, com busca e filtro por tipo. Cada linha: tipo (vermelho = crítico, amarelo =
 atenção), título com o valor, CPE (link), assinante, quando abriu, última verificação e **Reconhecer** (com
 `alerts.manage`; só registra quem viu, não fecha). O número de alertas abertos aparece no menu e os 8 mais
 importantes no Painel.
@@ -173,7 +182,7 @@ importantes no Painel.
 Um alerta **abre** quando a condição aparece e **fecha sozinho** quando ela some. A verificação roda a cada minuto
 no worker (um por vez); a degradação de sinal, a cada 15 minutos.
 
-| Tipo | Regra padrão (editável na mesma tela) | Fecha quando |
+| Tipo | Regra padrão (editável na aba Regras) | Fecha quando |
 |---|---|---|
 | Sinal crítico | RX abaixo do *sinal crítico* da Adoção (−27 dBm) ou acima de −8 dBm (saturação) | O sinal volta à faixa com a CPE online |
 | Degradação de sinal | Média de RX da última hora ≥ 3 dB abaixo da média da mesma hora 24 h antes | A queda fica abaixo de 2 dB |
@@ -190,34 +199,55 @@ CPE continua atualizado), abre o alerta e o painel mostra um aviso vermelho no t
 
 ### 5.4.2 Sem vínculo (`/sem-vinculo`)
 CPEs sem login PPPoE e sem vínculo manual (bridge, IPoE, IP fixo), com serial, modelo, IP, situação, primeira vez
-vista e último informe. Com `cpes.link`, cada linha tem o campo **Vincular a** (login ou código do assinante).
+vista e último informe. Com `cpes.link`, cada linha tem **Vincular** (login ou código do assinante).
 
 ### 5.5 Detalhes da CPE (`/cpes/<id>`)
-Título com fabricante, modelo, serial e situação. Botões de ação conforme o perfil: **Sincronizar agora**,
-**Ping**, **Traceroute**, **Reiniciar** (pede confirmação: o cliente fica sem internet de 1 a 3 minutos). Ping e
-Traceroute pedem o destino (padrão `8.8.8.8`). A resposta diz se a CPE foi chamada agora ou se a ação roda no
-próximo informe. Abas:
+Título com fabricante, modelo, serial e situação, **Sincronizar agora** e o menu **⋮** conforme o perfil: **Ping**,
+**Traceroute** (pedem o destino; padrão `8.8.8.8`), **Copiar serial**, **Vincular a um assinante**, **Voltar ao vínculo
+automático**, **Reiniciar** (segurar: o cliente fica sem internet de 1 a 3 minutos) e **Apagar do painel** (segurar:
+apaga também o histórico; se ela continuar configurada para este ACS, volta como nova no próximo informe).
+
+Depois de pedir uma ação, uma faixa no topo **acompanha até o fim** e mostra o resultado ("4 de 4 respostas · média
+12 ms"), e os dados da tela se atualizam. Ela diz se a CPE foi chamada agora ou se a ação roda no próximo informe.
+Alertas abertos da CPE também aparecem no topo. Abas:
 
 | Aba | Conteúdo |
 |---|---|
-| **Geral** | *Fibra e conexão:* sinal RX e TX, temperatura, PPPoE e estado, tempo conectado do PPPoE, IP WAN, IP do informe, MAC WAN. *Equipamento:* assinante e origem do vínculo, firmware, hardware, modelo de dados, driver, tempo ligado, CPU e memória, último informe, intervalo de informe, situação do Connection Request, primeira vez vista. *Wi-Fi:* cada rede com banda, canal e clientes. *Vínculo manual* (perfil com `cpes.link`) |
-| **Histórico** | Gráficos de sinal RX, temperatura, dispositivos ativos e CPU em 24 horas, 7 dias ou 30 dias, com o número de leituras |
+| *(sempre visível)* | Sinal RX, temperatura, tempo do PPPoE, tempo ligada, clientes no Wi-Fi e último informe |
+| **Geral** | *Conexão:* assinante e origem do vínculo, PPPoE e estado, IP WAN, IPv6, IP do informe, MAC WAN, sinal TX. *Equipamento:* firmware, hardware, modelo de dados, driver, CPU e memória. *Wi-Fi:* cada rede com banda, canal e clientes. *Conversa com o ACS:* último informe, intervalo, credenciais de Connection Request e primeiro informe |
+| **Histórico** | Gráficos de sinal RX, temperatura, dispositivos ativos e CPU em 24 horas, 7 dias ou 30 dias, com escala, horários e o valor de cada ponto ao passar o mouse ou tocar. Período sem leitura fica em branco |
 | **Dispositivos** | Hosts da LAN e do Wi-Fi: ativo, nome, MAC, IP, interface, visto pela última vez |
 | **Ações** | Últimas 50 ações: tipo e destino, situação (na fila, rodando, concluída, falhou, venceu), quem pediu, quando e o resultado |
 | **Eventos** | Últimos 200 eventos (ver [§15.3](#153-eventos-da-cpe)) |
 
 ### 5.6 Adoção (`/adocao`) — perfil com `settings.manage`
-Mostra o que o técnico digita na CPE, com botões **Copiar** e **Mostrar** (senha):
+Aba **Configurar uma CPE**: à esquerda, o que o técnico digita, com botões **Copiar** e **Mostrar** (senha):
 
 - **URL do ACS**: a configurada ou, se vazia, `http://<endereço do painel>:<porta CWMP>/`.
 - **Usuário** e **Senha** do ACS.
 - Informe periódico ligado (o ACS ajusta o intervalo) e Connection Request em branco.
 - Lembrete da porta e das redes de onde as CPEs podem falar.
 
-Configurações na mesma tela: URL mostrada aos técnicos, **intervalo de informe** (60 a 86.400 s; o padrão vem da
-faixa), **sinal crítico** e **sinal de atenção** em dBm, **aceitar Basic** (só CPE antiga sem Digest) e **gravar
-credenciais de Connection Request**. **Gerar nova senha do ACS** troca a senha (as CPEs já configuradas precisam da
-nova). Mudar o intervalo faz cada CPE receber o valor novo na próxima sessão.
+À direita, ao vivo (a cada 5 s), para acompanhar enquanto se configura o equipamento:
+
+- **Últimas CPEs a chegar**: as 8 mais novas.
+- **Chamadas recusadas** (24 horas, até 20), com o IP e o motivo:
+
+| Motivo | O que fazer |
+|---|---|
+| Usuário do ACS errado / Senha do ACS errada | Digitar de novo na CPE os dados da tela |
+| Chamou sem usuário e senha do ACS | Preencher usuário e senha (aparece no 3.º pedido seguido sem credencial) |
+| Endereço fora das redes das CPEs | Incluir a rede em Configurações → Rede, ou corrigir o NAT no caminho |
+| A CPE usa autenticação Basic | Ligar *Aceitar Basic* nos Ajustes, se a CPE não tiver Digest |
+| A mensagem da CPE não é um XML válido | Outro programa chamou a porta, ou defeito no firmware |
+
+O endereço some das recusas quando consegue informar. Se a CPE não aparece em **nenhuma** das duas listas, a chamada
+não chega ao servidor: conferir rota, firewall e porta.
+
+Aba **Ajustes**: URL mostrada aos técnicos, **intervalo de informe** (60 a 86.400 s; o padrão vem da faixa), **sinal
+crítico** e **sinal de atenção** em dBm, **aceitar Basic** (só CPE antiga sem Digest) e **gravar credenciais de
+Connection Request**. **Gerar nova senha** (segurar) troca a senha do ACS (as CPEs já configuradas precisam da nova).
+Mudar o intervalo faz cada CPE receber o valor novo na próxima sessão.
 
 ### 5.7 Drivers (`/drivers`)
 Lista os drivers: nome e slug, situação (homologado, comunidade, genérico), modelo de dados, padrões de fabricante e
@@ -225,12 +255,16 @@ classe, origem (embutido ou enviado) e quantas CPEs usam cada um. Com `drivers.m
 pacote** (arquivo JSON), **Exportar** e **Apagar** (só os enviados). Ver [§11](#11-drivers).
 
 ### 5.8 Usuários (`/usuarios`) — `users.manage`
-Tabela com nome, e-mail, perfil (troca direto na lista), 2FA, ativo e último login. Ações: **Desativar/Ativar**
-(desativar derruba as sessões), **Nova senha** (derruba as sessões) e **Zerar 2FA**. Formulário **Novo usuário**.
+Aba **Usuários**: nome, e-mail, perfil, 2FA, situação e último acesso. No **⋮**: **Trocar perfil**, **Nova senha**
+(derruba as sessões), **Zerar 2FA** e **Desativar/Ativar** (desativar derruba as sessões). **Novo usuário** no topo.
 Ninguém desativa a si mesmo nem troca o próprio perfil.
 
+Aba **Perfis**: o que cada perfil pode, quantos usuários ativos tem e **Editar** (permissões e exigir 2FA). O
+Administrador sempre pode tudo.
+
 ### 5.9 Auditoria (`/auditoria`) — `audit.view`
-Últimos 100 registros: quando, quem, IP, ação, situação e detalhe. Guardada por 30 dias. Ver [§12.4](#124-auditoria).
+Quando, quem, o que fez, CPE, detalhe e IP, de 100 em 100. Abre em *Feito por pessoas*; o filtro mostra também o que o
+sistema fez. Busca por pessoa, IP, serial ou ação. Guardada por 30 dias. Ver [§12.4](#124-auditoria).
 
 ### 5.9.1 Configurações (`/configuracoes`) — `settings.manage`
 
@@ -293,7 +327,7 @@ LAN e auditoria. Mostra a estimativa de disco por dia de histórico. A limpeza r
 
 ### 5.10 Sistema (`/sistema`)
 Versão e commit, última migração do banco, porta CWMP (e se tem HTTPS), faixa de CPEs, informes por minuto, fila e
-disco livre. Cartão **Licença**: situação, cliente, plano, último contato com a Central, validade e último erro.
+disco usado. Cartão **Licença**: situação, cliente, plano, último contato com a Central, validade e último erro.
 **Verificar agora** (com `settings.manage`) faz um check-in na hora.
 
 ### 5.11 Minha conta (`/conta`)
@@ -304,7 +338,7 @@ um código atual.
 ### 5.12 Modo Campo (`/campo`) — `field.use`
 Tela para o celular do técnico. Um campo de busca (mínimo 4 caracteres): **serial da etiqueta**, **login PPPoE** ou
 **MAC**. Cada resultado mostra modelo, situação, serial, **sinal RX em destaque**, sinal TX, há quanto tempo
-informou, PPPoE e assinante, e o botão **Sincronizar agora** (com `cpes.sync`). Se nada aparece, a CPE ainda não foi
+informou, PPPoE e assinante, e o botão **Sincronizar agora** (com `cpes.sync`); a leitura nova aparece sozinha. Se nada aparece, a CPE ainda não foi
 configurada para falar com o ACS.
 
 ---
@@ -505,7 +539,7 @@ homologados **com CPEs reais na bancada**: os caminhos de fabricante não foram 
 | `backups.manage` | (reservada: backups) | ✔ | | | | |
 | `audit.view` | Auditoria | ✔ | ✔ | | | |
 
-As permissões de cada perfil podem ser ajustadas pela API (`PUT /api/v1/roles/{id}`), e o perfil pode exigir 2FA.
+As permissões de cada perfil são ajustadas em Usuários → Perfis (ou `PUT /api/v1/roles/{id}`), e o perfil pode exigir 2FA.
 O **Administrador** sempre tem todas (ninguém fica trancado para fora).
 
 ### 12.2 Login e sessão
@@ -995,7 +1029,7 @@ para cadastrar em qualquer monitor: `http://<ip>:8090/api/health`.
 | `POST /auth/2fa/setup`, `/enable`, `/disable` | logado | 2FA |
 | `POST /license/refresh` | `settings.manage` | Check-in agora |
 | `GET /dashboard` | `cpes.view` | Números do Painel |
-| `GET /cpes?q=&status=&page=` | `cpes.view` | Lista |
+| `GET /cpes?q=&status=&sort=&dir=&page=` | `cpes.view` | Lista (`sort`: status, serial, model, pppoe, subscriber, rx, ip, inform; `dir=desc`) |
 | `GET /cpes/lookup?pppoe=|serial=|mac=` | `cpes.view` | Acha a CPE (link `/abrir`) |
 | `GET /cpes/{id}` · `/metrics?hours=` · `/events` · `/hosts` · `/tasks` | `cpes.view` | Detalhes e abas |
 | `GET /cpes/{id}/params` | `cpes.tree` | Valores padronizados da última coleta |
@@ -1005,12 +1039,13 @@ para cadastrar em qualquer monitor: `http://<ip>:8090/api/health`.
 | `PUT /cpes/{id}/link` `{login,name,code}` ou `{auto:true}` | `cpes.link` | Vínculo manual |
 | `DELETE /cpes/{id}` | `cpes.delete` | Apaga a CPE e o histórico |
 | `GET /field/search?q=` | `field.use` | Modo Campo |
-| `GET /alerts?status=open\|closed&type=&page=` · `GET /alerts/summary` | `cpes.view` | Alertas · contagem e guarda de disco |
+| `GET /alerts?status=open\|closed&type=&cpe=&page=` · `GET /alerts/summary` | `cpes.view` | Alertas · contagem e guarda de disco |
 | `POST /alerts/{id}/ack` | `alerts.manage` | Reconhecer |
 | `GET /alert-rules` · `PUT /alert-rules/{type}` `{enabled, threshold, window_min}` | `cpes.view` · `alerts.manage` | Regras |
 | `GET /drivers` | `cpes.view` | Lista de drivers |
 | `GET /drivers/{slug}/export` · `POST /drivers` · `DELETE /drivers/{slug}` | `drivers.manage` | Exportar, importar, apagar |
 | `GET` / `PUT /settings/acs` | `settings.manage` | Adoção e configurações |
+| `GET /adoption` | `settings.manage` | Últimas CPEs a chegar e chamadas recusadas (24 h) |
 | `GET` / `PUT /settings/system` `{cpe_networks, panel_allowed_ips, retention}` | `settings.manage` | Configurações → Rede e Retenção |
 | `GET /backup` · `PUT /backup/s3` · `POST /backup/s3/test` · `GET /backup/s3/list` | `settings.manage` | Backup no S3 |
 | `POST /backup/config/send` · `GET /backup/config/export` · `POST /backup/config/import?secrets=1&users=1` | `settings.manage` | Backup de configuração |
@@ -1018,7 +1053,7 @@ para cadastrar em qualquer monitor: `http://<ip>:8090/api/health`.
 | `GET /integrations/netquasar/cpe` · `PUT /integrations/netquasar/subscribers` | assinatura HMAC | Chamadas do NetQuasar (§5.9.1) |
 | `GET /users` · `POST /users` · `PUT /users/{id}` | `users.manage` | Usuários |
 | `GET /roles` · `PUT /roles/{id}` | `users.manage` | Perfis e permissões |
-| `GET /audit?page=` | `audit.view` | Auditoria |
+| `GET /audit?q=&who=user\|system&page=` | `audit.view` | Auditoria |
 | `GET /system` | logado | Versão, banco, métricas, redes |
 
 Respostas de erro: `{"error": "<código>", "message": "<texto para mostrar>"}`. Códigos comuns:
@@ -1062,6 +1097,10 @@ real.**
 painel, retenção, backup, NetQuasar); backup de configuração na Central e do banco no S3; integração com o NetQuasar
 (lado do ACS); limite de sessões na porta CWMP; simulador de CPEs e teste de carga (§18), que achou e corrigiu a
 ordem das mensagens no worker.
+
+**Interface (29/12/2026):** telas revistas pelo padrão v1.1.0: Adoção ao vivo com o motivo das recusas, acompanhamento
+das ações até o resultado, ordenação e busca guardadas no endereço, gráficos com leitura por ponto, perfis editáveis,
+apagar CPE, uso no celular. Testado no navegador com 180 CPEs simuladas; falta ver com uma CPE real.
 
 **Recuperação de falhas (29/12/2026):** plano B e explicação em cada erro de instalar, atualizar e desinstalar;
 `diagnostico`, `reparar` e `restaurar` (§16.11). As falhas foram provocadas no mesmo ambiente

@@ -349,6 +349,10 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 	if page < 1 {
 		page = 1
 	}
-	s.jsonRows(w, r, `SELECT id, actor_type, actor_name, ip, action, cpe_id, new_value, status, error_detail, created_at
-		FROM audit_logs ORDER BY id DESC LIMIT 100 OFFSET $1`, (page-1)*100)
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	s.jsonRows(w, r, `SELECT a.id, a.actor_type, a.actor_name, a.ip, a.action, a.cpe_id, c.serial_number, a.new_value, a.status, a.error_detail, a.created_at
+		FROM audit_logs a LEFT JOIN cpes c ON c.id = a.cpe_id
+		WHERE ($2 = '' OR a.actor_type = $2)
+			AND ($3 = '' OR strpos(lower(a.actor_name || ' ' || a.ip || ' ' || a.action || ' ' || COALESCE(c.serial_number,'') || ' ' || COALESCE(a.new_value::text,'')), $3) > 0)
+		ORDER BY a.id DESC LIMIT 100 OFFSET $1`, (page-1)*100, r.URL.Query().Get("who"), q)
 }

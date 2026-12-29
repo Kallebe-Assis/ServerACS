@@ -54,6 +54,8 @@ type Server struct {
 	authAt      time.Time
 	logMu       sync.Mutex
 	lastRefused map[string]time.Time
+	lastNoted   map[string]time.Time // última recusa mostrada na Adoção, por IP e motivo
+	noCreds     map[string]int       // pedidos seguidos sem credencial, por IP
 
 	// slots limita os pedidos simultâneos (QACS_CWMP_MAX_SESSIONS); acima disso a CPE recebe 503 + Retry-After
 	// e tenta de novo mais tarde (queda de energia num bairro = milhares de "1 BOOT" juntos).
@@ -69,7 +71,8 @@ func New(cfg *config.Config, q *queue.Q, st *store.Store, reg *drivers.Registry)
 	if n <= 0 {
 		n = config.DefaultMaxSessions(cfg.Tier)
 	}
-	return &Server{Cfg: cfg, Q: q, St: st, Drivers: reg, nonceSecret: h[:], lastRefused: map[string]time.Time{}, slots: make(chan struct{}, n)}
+	return &Server{Cfg: cfg, Q: q, St: st, Drivers: reg, nonceSecret: h[:], lastRefused: map[string]time.Time{},
+		lastNoted: map[string]time.Time{}, noCreds: map[string]int{}, slots: make(chan struct{}, n)}
 }
 
 func (s *Server) getAuth(ctx context.Context) *cwmp.Auth {
@@ -133,6 +136,43 @@ func (s *Server) logRefused(ip, why string) {
 	log.Printf("cwmp: recusado %s: %s", ip, why)
 }
 
+// noteRefused guarda a recusa para a tela de Adoção (no máximo uma gravação a cada 10 s por IP e motivo).
+func (s *Server) noteRefused(ctx context.Context, ip, why string) {
+	k := ip + "|" + why
+	s.logMu.Lock()
+	if t, ok := s.lastNoted[k]; ok && time.Since(t) < 10*time.Second {
+		s.logMu.Unlock()
+		return
+	}
+	if len(s.lastNoted) > 5000 {
+		s.lastNoted = map[string]time.Time{}
+	}
+	s.lastNoted[k] = time.Now()
+	s.logMu.Unlock()
+	s.Q.NoteRefused(ctx, ip, why)
+}
+
+// authRefused: o primeiro pedido de toda sessão vem sem credencial (é o desafio do Digest); só vira recusa quando a
+// CPE insiste sem mandar.
+func (s *Server) authRefused(ctx context.Context, r *http.Request, a *cwmp.Auth, ip string) {
+	why, noCreds := a.Why(r)
+	if noCreds {
+		s.logMu.Lock()
+		if len(s.noCreds) > 5000 {
+			s.noCreds = map[string]int{}
+		}
+		s.noCreds[ip]++
+		n := s.noCreds[ip]
+		s.logMu.Unlock()
+		if n < 3 {
+			return
+		}
+	}
+	if why != "" {
+		s.noteRefused(ctx, ip, why)
+	}
+}
+
 // Handler devolve o http.Handler da porta CWMP.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(s.serve)
@@ -152,6 +192,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.allowed(addr) {
 		s.logRefused(ip, "fora das redes de CPE (QACS_CPE_NETWORKS)")
+		s.noteRefused(r.Context(), ip, "endereço fora das redes das CPEs (Configurações → Rede)")
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -169,9 +210,16 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sess := s.findSession(ctx, r, ip)
-	if sess == nil && !s.getAuth(ctx).Check(r) {
-		s.getAuth(ctx).Challenge(w)
-		return
+	if sess == nil {
+		a := s.getAuth(ctx)
+		if !a.Check(r) {
+			s.authRefused(ctx, r, a, ip)
+			a.Challenge(w)
+			return
+		}
+		s.logMu.Lock()
+		delete(s.noCreds, ip)
+		s.logMu.Unlock()
 	}
 
 	msg, perr := cwmp.Parse(body)
@@ -185,6 +233,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	case perr != nil:
 		log.Printf("cwmp: %s mandou XML inválido: %v", ip, perr)
+		s.noteRefused(ctx, ip, "a mensagem da CPE não é um XML válido")
 		http.Error(w, "XML inválido", http.StatusBadRequest)
 		return
 	}

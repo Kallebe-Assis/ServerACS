@@ -33,7 +33,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	var sem, informed24 int64
 	_ = s.St.DB.QueryRow(ctx, `SELECT count(*) FILTER (WHERE subscriber_id IS NULL), count(*) FILTER (WHERE last_inform_at > now() - interval '24 hours') FROM cpes`).Scan(&sem, &informed24)
 	out["cpes_unlinked"], out["cpes_informed_24h"] = sem, informed24
-	rows, err := s.St.DB.Query(ctx, `SELECT manufacturer, count(*) FROM cpes GROUP BY 1 ORDER BY 2 DESC LIMIT 10`)
+	rows, err := s.St.DB.Query(ctx, `SELECT max(manufacturer), count(*) FROM cpes GROUP BY lower(trim(manufacturer)) ORDER BY 2 DESC LIMIT 10`)
 	if err == nil {
 		var by []map[string]any
 		for rows.Next() {
@@ -81,7 +81,7 @@ func cpeFilter(q, status string, userID int64) (string, []any) {
 	if q != "" {
 		args = append(args, "%"+strings.ToLower(q)+"%")
 		where = append(where, `(lower(c.serial_number) LIKE $1 OR lower(c.pppoe_username) LIKE $1 OR lower(c.mac_wan) LIKE $1
-			OR host(c.remote_ip) LIKE $1 OR host(c.cgnat_ip) LIKE $1 OR lower(c.product_class) LIKE $1 OR lower(COALESCE(sb.name,'')) LIKE $1)`)
+			OR host(c.remote_ip) LIKE $1 OR host(c.cgnat_ip) LIKE $1 OR lower(c.product_class) LIKE $1 OR lower(c.manufacturer) LIKE $1 OR lower(COALESCE(sb.name,'')) LIKE $1)`)
 	}
 	switch status {
 	case "online", "offline", "critical_signal":
@@ -98,6 +98,24 @@ func cpeFilter(q, status string, userID int64) (string, []any) {
 	return strings.Join(where, " AND "), args
 }
 
+// cpeSort: colunas por onde a lista pode ser ordenada (só estas; o valor vem da URL).
+var cpeSort = map[string]string{
+	"status": "c.status", "serial": "c.serial_number", "model": "lower(c.manufacturer || ' ' || c.product_class)",
+	"pppoe": "NULLIF(c.pppoe_username,'')", "subscriber": "NULLIF(lower(sb.name),'')", "rx": "c.rx_power",
+	"ip": "c.remote_ip", "inform": "c.last_inform_at",
+}
+
+func cpeOrder(sort, dir string) string {
+	col, ok := cpeSort[sort]
+	if !ok {
+		return "c.last_inform_at DESC NULLS LAST, c.id"
+	}
+	if dir != "desc" {
+		dir = "asc"
+	}
+	return col + " " + dir + " NULLS LAST, c.id"
+}
+
 func (s *Server) listCPEs(w http.ResponseWriter, r *http.Request) {
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	if page < 1 {
@@ -112,7 +130,7 @@ func (s *Server) listCPEs(w http.ResponseWriter, r *http.Request) {
 			c.pppoe_username, COALESCE(sb.name,''), c.status, c.rx_power, host(c.remote_ip), c.last_inform_at, c.driver_slug, c.first_seen_at,
 			EXISTS (SELECT 1 FROM user_favorites f WHERE f.cpe_id=c.id AND f.user_id=$`+strconv.Itoa(len(args)-2)+`)
 		FROM cpes c LEFT JOIN subscribers sb ON sb.id=c.subscriber_id WHERE `+cond+`
-		ORDER BY c.last_inform_at DESC NULLS LAST LIMIT $`+strconv.Itoa(len(args)-1)+` OFFSET $`+strconv.Itoa(len(args)), args...)
+		ORDER BY `+cpeOrder(r.URL.Query().Get("sort"), r.URL.Query().Get("dir"))+` LIMIT $`+strconv.Itoa(len(args)-1)+` OFFSET $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
 		logErr("listCPEs", err)
 		fail(w, 500, "db", "Erro ao listar.")
@@ -418,13 +436,18 @@ func (s *Server) deleteCPE(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	tag, err := s.St.DB.Exec(r.Context(), `DELETE FROM cpes WHERE id=$1`, id)
-	if err != nil || tag.RowsAffected() == 0 {
+	var serial string
+	if err := s.St.DB.QueryRow(r.Context(), `DELETE FROM cpes WHERE id=$1 RETURNING serial_number`, id).Scan(&serial); err != nil {
+		if !isNoRows(err) {
+			logErr("deleteCPE", err)
+			fail(w, 500, "db", "Não consegui apagar a CPE.")
+			return
+		}
 		fail(w, 404, "not_found", "CPE não encontrada.")
 		return
 	}
 	_, _ = s.St.DB.Exec(r.Context(), `DELETE FROM cpe_metrics WHERE cpe_id=$1`, id)
-	s.audit(r, "cpe.delete", nil, map[string]string{"id": id}, "success", "")
+	s.audit(r, "cpe.delete", nil, map[string]string{"serial_number": serial}, "success", "")
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

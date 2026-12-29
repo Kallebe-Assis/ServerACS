@@ -156,6 +156,7 @@ func (s *Server) Handler() http.Handler {
 
 				r.With(s.perm("settings.manage")).Get("/settings/acs", s.getACSSettings)
 				r.With(s.perm("settings.manage")).Put("/settings/acs", s.putACSSettings)
+				r.With(s.perm("settings.manage")).Get("/adoption", s.adoption)
 				r.With(s.perm("settings.manage")).Get("/settings/system", s.getSystemSettings)
 				r.With(s.perm("settings.manage")).Put("/settings/system", s.putSystemSettings)
 				if s.Update != nil {

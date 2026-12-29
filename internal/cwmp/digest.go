@@ -84,6 +84,34 @@ func (a *Auth) Check(r *http.Request) bool {
 	return false
 }
 
+// Why explica, em palavras para quem configura a CPE, por que Check recusou o pedido. "" = nada a dizer (desafio
+// vencido: a CPE repete sozinha). noCreds = a CPE não mandou credencial nenhuma, o que é normal no primeiro pedido.
+func (a *Auth) Why(r *http.Request) (why string, noCreds bool) {
+	h := r.Header.Get("Authorization")
+	user := ""
+	switch {
+	case h == "":
+		return "chamou sem usuário e senha do ACS", true
+	case strings.HasPrefix(h, "Digest "):
+		f := ParseAuthParams(h[len("Digest "):])
+		if f["realm"] != Realm || !a.nonceOK(f["nonce"], time.Now()) {
+			return "", false
+		}
+		user = f["username"]
+	case strings.HasPrefix(h, "Basic "):
+		if !a.AllowBasic {
+			return "a CPE usa autenticação Basic, que está desligada nos ajustes da Adoção", false
+		}
+		user, _, _ = r.BasicAuth()
+	default:
+		return "tipo de autenticação desconhecido", false
+	}
+	if user != a.User {
+		return "usuário do ACS errado", false
+	}
+	return "senha do ACS errada", false
+}
+
 func (a *Auth) checkDigest(method, h string) bool {
 	f := ParseAuthParams(h)
 	if f["username"] != a.User || f["realm"] != Realm || !a.nonceOK(f["nonce"], time.Now()) {

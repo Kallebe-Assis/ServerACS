@@ -94,6 +94,29 @@ const bones = n => `<div class="card flush" role="status" aria-label="Carregando
 const skeleton = title => `<div class="head"><h2>${esc(title)}</h2></div>${bones(6)}`;
 function reveal(el) { el.classList.remove('reveal'); void el.offsetWidth; el.classList.add('reveal'); setTimeout(() => el.classList.remove('reveal'), 600); }
 
+const empty = (title, text, action = '') => `<div class="empty"><b>${esc(title)}</b>${text ? `<div class="muted">${esc(text)}</div>` : ''}${action}</div>`;
+
+// ---------- Aviso curto no rodapé, para ações pedidas num menu (que some ao clicar) ----------
+function toast(text, bad) {
+  document.querySelectorAll('.toast').forEach(x => x.remove());
+  const t = document.createElement('div'); t.className = 'toast' + (bad ? ' bad' : ''); t.setAttribute('role', bad ? 'alert' : 'status'); t.textContent = text;
+  document.body.append(t); t.onclick = () => t.remove(); setTimeout(() => t.remove(), bad ? 9000 : 6000);
+}
+
+// ---------- Atualizar sozinho enquanto a tela está aberta e em uso. ms = 0 desliga ----------
+// Para depois de 30 min sem ninguém mexer: tela esquecida aberta não pode manter a sessão viva para sempre.
+let touched = Date.now();
+['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'].forEach(n => document.addEventListener(n, () => { touched = Date.now(); }, { passive: true, capture: true }));
+function every(el, ms, fn) {
+  clearInterval(el.timer); if (!ms) return;
+  let on = false;
+  const t = el.timer = setInterval(async () => {
+    if (!el.isConnected) return clearInterval(t);
+    if (on || document.hidden || NOTICE.down || Date.now() - touched > 18e5 || document.querySelector('.menu, dialog[open]')) return;
+    on = true; try { await fn(); } catch (_) { /* a próxima volta tenta de novo */ } on = false;
+  }, ms);
+}
+
 // ---------- Copiar (também em http na rede local, onde a Clipboard API não existe) ----------
 async function copyText(v) {
   try { await navigator.clipboard.writeText(v); return; } catch (_) { /* tenta do outro jeito */ }

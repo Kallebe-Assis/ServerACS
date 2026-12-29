@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -202,3 +203,53 @@ func (q *Q) Once(ctx context.Context, key string, ttl time.Duration) bool {
 
 // Forget apaga uma trava de Once.
 func (q *Q) Forget(ctx context.Context, key string) { q.R.Del(ctx, "qacs:once:"+key) }
+
+// ---- chamadas recusadas (tela de Adoção) ----
+
+const (
+	refusedKey = "qacs:refused"
+	refusedMax = 200            // endereços guardados
+	refusedTTL = 24 * time.Hour // some da tela depois disto
+)
+
+// Refused é uma chamada que a porta CWMP não aceitou, com o motivo em palavras para quem está configurando a CPE.
+type Refused struct {
+	IP  string    `json:"ip"`
+	Why string    `json:"why"`
+	At  time.Time `json:"at"`
+}
+
+// NoteRefused guarda a última recusa de um endereço.
+func (q *Q) NoteRefused(ctx context.Context, ip, why string) {
+	if n, _ := q.R.HLen(ctx, refusedKey).Result(); n >= refusedMax {
+		if all := q.ListRefused(ctx); len(all) >= refusedMax {
+			for _, x := range all[refusedMax-1:] { // cheio: sai o mais antigo
+				q.R.HDel(ctx, refusedKey, x.IP)
+			}
+		}
+	}
+	b, _ := json.Marshal(Refused{IP: ip, Why: why, At: time.Now().UTC()})
+	p := q.R.TxPipeline()
+	p.HSet(ctx, refusedKey, ip, b)
+	p.Expire(ctx, refusedKey, refusedTTL)
+	_, _ = p.Exec(ctx)
+}
+
+// ListRefused devolve as recusas das últimas 24 h, a mais nova primeiro (e apaga as vencidas).
+func (q *Q) ListRefused(ctx context.Context) []Refused {
+	out := []Refused{}
+	all, err := q.R.HGetAll(ctx, refusedKey).Result()
+	if err != nil {
+		return out
+	}
+	for ip, v := range all {
+		var x Refused
+		if json.Unmarshal([]byte(v), &x) != nil || time.Since(x.At) > refusedTTL {
+			q.R.HDel(ctx, refusedKey, ip)
+			continue
+		}
+		out = append(out, x)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].At.After(out[j].At) })
+	return out
+}

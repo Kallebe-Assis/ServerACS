@@ -39,8 +39,8 @@ func (s *Server) listAlerts(w http.ResponseWriter, r *http.Request) {
 	s.jsonRows(w, r, `SELECT a.id, a.type, a.severity, a.status, a.title, a.detail, a.opened_at, a.last_seen_at, a.closed_at, a.ack_by, a.ack_at,
 			a.cpe_id, c.serial_number, c.manufacturer, c.product_class, c.pppoe_username, sb.name AS subscriber_name
 		FROM alerts a LEFT JOIN cpes c ON c.id = a.cpe_id LEFT JOIN subscribers sb ON sb.id = c.subscriber_id
-		WHERE a.status = $1 AND ($2 = '' OR a.type = $2)
-		ORDER BY `+order+` LIMIT 100 OFFSET $3`, status, typ, (page-1)*100)
+		WHERE a.status = $1 AND ($2 = '' OR a.type = $2) AND ($4 = '' OR a.cpe_id::text = $4)
+		ORDER BY `+order+` LIMIT 100 OFFSET $3`, status, typ, (page-1)*100, q.Get("cpe"))
 }
 
 // alertSummary: número de alertas abertos e a guarda de disco (menu lateral e aviso no topo).
