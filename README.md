@@ -219,7 +219,8 @@ vista e último informe. Com `cpes.link`, cada linha tem **Vincular** (login ou 
 
 ### 5.4.3 Recuperação (`/recuperacao`) — `recovery.manage`
 Para o roteador que voltou de fábrica: sem PPPoE, sem o endereço e sem a senha do ACS. O concentrador (BNG) entrega a
-quem está em IP dinâmico um IP de uma faixa isolada, com o endereço do ACS na **opção 43** do DHCP. O roteador chama e:
+quem está em IP dinâmico um IP de uma faixa isolada, com o endereço do ACS na **opção 43** do DHCP. Serve qualquer
+concentrador, de qualquer marca ou versão: o ACS reconhece a rede só pelo **IP de quem chama**. O roteador chama e:
 
 1. Aparece em **Pedidos** (e um número no menu). **Não recebe nada**, só o aviso para chamar de novo a cada minuto.
 2. Alguém confere o serial da etiqueta com o cliente e clica em **Liberar**: login e senha do PPPoE, Wi-Fi opcional. Se
@@ -232,7 +233,20 @@ quem está em IP dinâmico um IP de uma faixa isolada, com o endereço do ACS na
 |---|---|
 | **Pedidos** | Situação de cada um, por que falhou e o aviso de **mesmo serial em dois IPs** (pode ser imitação). Menu ⋮: cancelar a liberação, copiar, bloquear |
 | **Bloqueados** | Motivo, quem bloqueou, tentativas e a última; **Desbloquear** |
-| **Rede** | A faixa (vazio = desligada; só `settings.manage` muda) e o texto pronto da opção 43, normal e em hexadecimal |
+| **Rede** | As faixas, uma por concentrador (vazio = desligada; só `settings.manage` muda), e o texto pronto do DHCP para Huawei, MikroTik, Cisco, Juniper, ISC dhcpd ou outro (opção 43 em hexadecimal ou texto, e opção 125) |
+
+**Requisitos em qualquer concentrador:** faixa só para isto; opção 43 com a subopção 1 (tipo `01`, tamanho, URL com o **IP**
+do ACS); liberar da faixa só a porta CWMP deste servidor e negar o resto; rota de volta para a faixa; **sem NAT** até o ACS
+(com NAT ele não vê a faixa). O roteador costuma se identificar com `dslforum.org` na opção 60, e dá para usar isso como filtro.
+
+**Huawei NE8000 / NE40E / ME60 (guias V800R023; ainda não testado aqui):**
+- Na interface BAS, `authentication-method bind` não convive com os outros métodos, mas `ppp web` é aceito. PPPoE e DHCP podem
+  então dividir a interface: `access-type layer2-subscriber default-domain pre-authentication <recuperação> authentication force <clientes>`.
+  Quem disca PPPoE segue no domínio dos clientes; quem pede DHCP cai no de pré-autenticação.
+- O domínio de recuperação usa autenticação e contabilização `none`, `ip-pool` e `user-group` próprios; o isolamento é por ACL de
+  usuário (6000–9999) com `source user-group`, numa política de tráfego global.
+- Opção 43 na faixa: `option 43 hex …` e `option force-reply 43` (responde mesmo que o roteador não peça).
+- Testar antes numa subinterface nova, com VLAN só de teste.
 
 **Regras da faixa de recuperação** (quem está nela, mesmo que mande a senha certa do ACS):
 - Só fala TR-069. Painel, API, saúde, firmware e qualquer outro pedido: a conexão é derrubada sem resposta.

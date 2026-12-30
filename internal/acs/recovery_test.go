@@ -86,7 +86,16 @@ func TestRecovery(t *testing.T) {
 	call("PUT", "/recovery/network", map[string]string{"network": "127.0.0.0/24"}, 400, "Seu endereço")
 	_, _ = st.DB.Exec(ctx, `INSERT INTO cpes(oui,serial_number,remote_ip,last_inform_at) VALUES('A','USO1','10.9.8.7',now())`)
 	call("PUT", "/recovery/network", map[string]string{"network": "10.9.8.0/24"}, 409, "em uso")
-	call("PUT", "/recovery/network", map[string]string{"network": "127.0.9.0/24"}, 200, "127.0.9.0/24")
+	// duas faixas: um concentrador em cada
+	call("PUT", "/recovery/network", map[string]string{"network": "127.0.9.0/24, 127.0.8.0/25"}, 200, "127.0.9.0/24, 127.0.8.0/25")
+	other := router("OUTROBNG1", "127.0.8.20")
+	if err := other.Session(ctx); err != nil || other.Get("ManagementServer.PeriodicInformInterval") != "60" {
+		t.Fatalf("segunda faixa: %v %v", err, other.Log)
+	}
+	if err := router("FORA0001", "127.0.8.200").Session(ctx); err == nil {
+		t.Fatal("fora das faixas entrou sem senha")
+	}
+	_, _ = st.DB.Exec(ctx, `DELETE FROM recovery_requests`)
 
 	// ---- esperando: aparece na lista, não vira CPE e não recebe nada
 	_, _ = st.DB.Exec(ctx, `INSERT INTO provisions(serial,config_enc) VALUES($1,$2)`, sn, st.Seal(store.Provision{SSID: "Casa", WiFiPass: "wifi-secreta", PPPoE: "joao", PPPPass: "ppp-secreta"}))

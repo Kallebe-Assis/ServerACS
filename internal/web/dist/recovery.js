@@ -21,6 +21,18 @@ const releaseDialog = (x, done) => dialogBox({ title: 'Liberar ' + x.serial, ok:
 const recName = x => [x.manufacturer, x.product_class].filter(Boolean).join(' ') || 'Modelo não informado';
 const recWarn = x => [x.other_ip && `O mesmo serial também chamou do IP ${esc(x.other_ip)}. Pode ser outro aparelho se passando por este.`, x.twin && 'Este serial está informando agora pela rede normal. Pode ser outro aparelho se passando por ele.'].filter(Boolean).join(' ');
 
+// O endereço do ACS nos formatos que os servidores DHCP pedem. TR-069: subopção 1 = URL, na opção 43 ou na 125 (empresa 3561).
+const hexOf = xs => xs.map(n => n.toString(16).padStart(2, '0')).join('');
+const acsHex = url => { const tlv = [1, url.length, ...[...url].map(c => c.charCodeAt(0))]; return { o43: hexOf(tlv), o125: hexOf([0, 0, 0x0d, 0xe9, tlv.length, ...tlv]) }; };
+const BNGS = [
+  ['outro', 'Outro (valores padrão)', (u, h) => `Opção 43, hexadecimal:\n${h.o43}\n\nOpção 43, só texto (alguns modelos leem assim):\n${u}\n\nOpção 125, hexadecimal (se o roteador pedir a 125):\n${h.o125}`],
+  ['huawei', 'Huawei (NE8000, NE40E, ME60)', (u, h) => `ip pool NOME-DA-FAIXA bas local\n option 43 hex ${h.o43}\n option force-reply 43\n commit`],
+  ['mikrotik', 'MikroTik (RouterOS)', (u, h) => `/ip dhcp-server option add name=acs code=43 value=0x${h.o43}\n/ip dhcp-server network set [find address="FAIXA/24"] dhcp-option=acs`],
+  ['cisco', 'Cisco (IOS, IOS XE)', (u, h) => `ip dhcp pool NOME-DA-FAIXA\n option 43 hex ${h.o43}`],
+  ['juniper', 'Juniper (Junos)', (u, h) => `set access address-assignment pool NOME-DA-FAIXA family inet dhcp-attributes option 43 hex-string ${h.o43}`],
+  ['linux', 'Linux (ISC dhcpd)', (u, h) => `subnet FAIXA netmask 255.255.255.0 {\n  option vendor-encapsulated-options ${h.o43.match(/../g).join(':')};\n}`],
+];
+
 async function pageRecovery(el) {
   const TABS = [['pedidos', 'Pedidos'], ['bloqueados', 'Bloqueados'], ['rede', 'Rede']];
   let tab = new URLSearchParams(location.search).get('tab'); if (!TABS.some(t => t[0] === tab)) tab = 'pedidos';
@@ -58,19 +70,20 @@ async function pageRecovery(el) {
   };
   const network = () => {
     const ip = /^\d+\.\d+\.\d+\.\d+$/.test(location.hostname) ? location.hostname : (r.acs_url.match(/^https?:\/\/(\d+\.\d+\.\d+\.\d+)/) || [])[1] || '';
-    box.dataset.h = ''; box.innerHTML = `<div class="split even"><form class="card" id="nf"><h3>Rede de recuperação</h3><p class="muted" style="margin-top:0">A faixa de IP que o concentrador (BNG) entrega a quem está em IP dinâmico. Use uma faixa só para isto.</p>
-        <label for="nw">Faixa</label><input id="nw" name="network" class="mono" placeholder="10.254.0.0/24" autocomplete="off" value="${esc(r.network)}" ${can('settings.manage') ? '' : 'disabled'}>
-        <p class="small muted">Em branco: desligada. Quem vem desta faixa entra sem a senha do ACS, mas só para pedir: não abre o painel, não baixa arquivo e não recebe nada sem liberação.</p>
+    box.dataset.h = ''; box.innerHTML = `<div class="split even"><form class="card" id="nf"><h3>Rede de recuperação</h3><p class="muted" style="margin-top:0">A faixa de IP que o concentrador (BNG) entrega a quem está em IP dinâmico. Serve qualquer marca: o ACS olha só o IP de quem chama. Use faixas só para isto.</p>
+        <label for="nw">Faixas (uma por concentrador, separadas por vírgula)</label><input id="nw" name="network" class="mono" placeholder="10.254.0.0/24, 10.254.1.0/24" autocomplete="off" value="${esc(r.network)}" ${can('settings.manage') ? '' : 'disabled'}>
+        <p class="small muted">Em branco: desligada. Quem vem destas faixas entra sem a senha do ACS, mas só para pedir: não abre o painel, não baixa arquivo e não recebe nada sem liberação.</p>
         <p class="small muted">Endereço que fica gravado no roteador liberado: ${r.acs_url ? `<span class="mono">${esc(r.acs_url)}</span>` : '<b>falta preencher</b>'}. ${can('settings.manage') ? '<a href="/adocao?tab=ajustes" data-go>Mudar</a>' : ''}</p>
         ${can('settings.manage') ? '<div class="actions gap"><button class="btn primary">Salvar</button><span id="m"></span></div>' : ''}</form>
-      <div class="card"><h3>Opção 43 do DHCP</h3><p class="muted" style="margin-top:0">É como o roteador resetado descobre o endereço do ACS. Nem todo modelo aceita: teste um de cada.</p>
+      <div class="card"><h3>O que pôr no concentrador</h3><p class="muted" style="margin-top:0">O DHCP entrega o endereço do ACS ao roteador resetado, pela opção 43. Nem todo modelo aceita: teste um de cada.</p>
         <label for="o-ip">IP deste servidor na rede dos clientes</label><input id="o-ip" class="mono" inputmode="decimal" autocomplete="off" placeholder="Ex.: 172.16.0.10" value="${esc(ip)}">
-        <label for="o-url">Endereço em texto</label><div class="copy"><input id="o-url" class="mono" readonly><button type="button" class="btn" data-copy="o-url">Copiar</button></div>
-        <label for="o-hex">Valor em hexadecimal (subopção 1)</label><div class="copy"><input id="o-hex" class="mono" readonly><button type="button" class="btn" data-copy="o-hex">Copiar</button></div>
-        <p class="small muted">Use o IP, não o domínio: nesta rede o roteador pode não ter DNS. No concentrador, libere desta faixa só a porta ${esc(r.cwmp_port)} deste servidor e negue todo o resto.</p></div></div>`;
-    const i = box.querySelector('#o-ip'), calc = () => { const v = i.value.trim(), ok = /^(\d{1,3}\.){3}\d{1,3}$/.test(v) && v.split('.').every(n => +n < 256), u = ok ? `http://${v}:${r.cwmp_port}/` : '';
-      box.querySelector('#o-url').value = u; box.querySelector('#o-hex').value = u ? [1, u.length, ...[...u].map(c => c.charCodeAt(0))].map(n => n.toString(16).padStart(2, '0')).join('') : ''; };
-    i.oninput = calc; calc();
+        <label for="o-bng">Concentrador</label><select id="o-bng">${BNGS.map(b => `<option value="${b[0]}">${esc(b[1])}</option>`).join('')}</select>
+        <label for="o-txt">Texto pronto</label><textarea id="o-txt" rows="9" readonly spellcheck="false"></textarea><div class="actions gap"><button type="button" class="btn" data-copy="o-txt">Copiar</button></div>
+        <p class="small muted">Troque o que está em maiúsculas pelos seus nomes. Os comandos mudam entre versões: confira no equipamento antes de gravar. Aqui vai o IP, não o domínio, porque nesta rede o roteador pode não ter DNS.</p>
+        <p class="small muted">Em qualquer marca: libere destas faixas só a porta ${esc(r.cwmp_port)} deste servidor, negue todo o resto e não faça NAT no caminho até ele, senão o ACS não reconhece a faixa.</p></div></div>`;
+    const i = box.querySelector('#o-ip'), g = box.querySelector('#o-bng'), calc = () => { const v = i.value.trim(), ok = /^(\d{1,3}\.){3}\d{1,3}$/.test(v) && v.split('.').every(n => +n < 256), u = ok ? `http://${v}:${r.cwmp_port}/` : '';
+      box.querySelector('#o-txt').value = u ? BNGS.find(b => b[0] === g.value)[2](u, acsHex(u)) : ''; box.querySelector('[data-copy="o-txt"]').disabled = !u; };
+    i.oninput = g.onchange = calc; calc();
     const f = box.querySelector('#nf'); f.onsubmit = async e => { e.preventDefault(); const b = f.querySelector('.primary'); if (!b) return;
       const err = await busy(b, async () => { r.network = (await api('/recovery/network', { method: 'PUT', body: { network: f.network.value } })).network; f.network.value = r.network; }, 'Salvo'); msg(box, '#m', err ? err.message : '', !err); };
   };
