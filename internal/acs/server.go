@@ -57,6 +57,12 @@ type Server struct {
 	lastNoted   map[string]time.Time // última recusa mostrada na Adoção, por IP e motivo
 	noCreds     map[string]int       // pedidos seguidos sem credencial, por IP
 
+	rates    map[string]*rate // pedidos por minuto na rede de recuperação
+	recSlots chan struct{}
+	blockMu  sync.Mutex
+	blocks   map[string]bool // seriais bloqueados
+	blocksAt time.Time
+
 	// slots limita os pedidos simultâneos (QACS_CWMP_MAX_SESSIONS); acima disso a CPE recebe 503 + Retry-After
 	// e tenta de novo mais tarde (queda de energia num bairro = milhares de "1 BOOT" juntos).
 	slots       chan struct{}
@@ -74,7 +80,7 @@ func New(cfg *config.Config, q *queue.Q, st *store.Store, reg *drivers.Registry)
 	}
 	return &Server{Cfg: cfg, Q: q, St: st, Drivers: reg, nonceSecret: h[:], lastRefused: map[string]time.Time{},
 		lastNoted: map[string]time.Time{}, noCreds: map[string]int{}, slots: make(chan struct{}, n),
-		fwSlots: make(chan struct{}, firmwareDownloads)}
+		fwSlots: make(chan struct{}, firmwareDownloads), recSlots: make(chan struct{}, recoverySlots), rates: map[string]*rate{}}
 }
 
 func (s *Server) getAuth(ctx context.Context) *cwmp.Auth {
@@ -182,6 +188,10 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	addr, ip := remoteAddr(r)
+	if s.Cfg.InRecovery(addr) { // antes de tudo: desta rede não se chega a mais nada
+		s.serveRecovery(w, r, ip)
+		return
+	}
 	if strings.HasPrefix(r.URL.Path, "/firmware/") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		if !s.allowed(addr) {
 			http.Error(w, "forbidden", http.StatusForbidden)
@@ -230,6 +240,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		s.logMu.Lock()
 		delete(s.noCreds, ip)
 		s.logMu.Unlock()
+	} else if sess.Recovery != 0 || s.knownBlocked(ctx, sess.Dev.SerialNumber) {
+		drop()
 	}
 
 	msg, perr := cwmp.Parse(body)
@@ -277,17 +289,19 @@ func writeXML(w http.ResponseWriter, b []byte) {
 // ---- sessão ----
 
 type step struct {
-	Kind     string                `json:"k"`           // gpv | spv | reboot | factory_reset | download
-	Purpose  string                `json:"p"`           // collect | collect_part | settings | settings_part | diag_start | diag_result | reboot | cfg_read | cfg_write | pppoe_check | factory_reset | download
-	Names    []string              `json:"n,omitempty"` // gpv
-	Values   []cwmp.ParameterValue `json:"v,omitempty"` // spv
-	TaskID   int64                 `json:"tid,omitempty"`
-	TaskType string                `json:"tt,omitempty"`
-	Prefix   string                `json:"pre,omitempty"`
-	URL      string                `json:"url,omitempty"` // download
-	File     string                `json:"f,omitempty"`
-	Size     int64                 `json:"sz,omitempty"`
-	Wait     *waiting              `json:"w,omitempty"` // pppoe_check
+	Kind     string                  `json:"k"`             // gpv | spv | add | del | reboot | factory_reset | download
+	Purpose  string                  `json:"p"`             // collect | collect_part | settings | settings_part | diag_start | diag_result | reboot | cfg_read | cfg_write | pppoe_check | factory_reset | download
+	Names    []string                `json:"n,omitempty"`   // gpv
+	Values   []cwmp.ParameterValue   `json:"v,omitempty"`   // spv
+	Alts     [][]cwmp.ParameterValue `json:"alt,omitempty"` // o que tentar se a CPE recusar Values, em ordem
+	Object   string                  `json:"o,omitempty"`   // add: onde criar; spv: o que foi criado para ele; del
+	TaskID   int64                   `json:"tid,omitempty"`
+	TaskType string                  `json:"tt,omitempty"`
+	Prefix   string                  `json:"pre,omitempty"`
+	URL      string                  `json:"url,omitempty"` // download
+	File     string                  `json:"f,omitempty"`
+	Size     int64                   `json:"sz,omitempty"`
+	Wait     *waiting                `json:"w,omitempty"` // pppoe_check
 	// gravações da v1 pendentes (credenciais Connection Request cifradas e intervalo)
 	CRUser   string `json:"cru,omitempty"`
 	CRPass   []byte `json:"crp,omitempty"`
@@ -312,6 +326,7 @@ type session struct {
 	Software        string                `json:"sw,omitempty"`
 	Base            string                `json:"base,omitempty"` // endereço por onde a CPE chamou (http://host:porta)
 	SyncTasks       []int64               `json:"sync,omitempty"`
+	Recovery        int64                 `json:"rec,omitempty"` // pedido da rede de recuperação (0 = rede normal)
 	MsgID           int                   `json:"mid"`
 	Started         time.Time             `json:"t"`
 }
@@ -371,6 +386,9 @@ func (s *Server) handleInform(ctx context.Context, w http.ResponseWriter, r *htt
 	if in.DeviceID.SerialNumber == "" {
 		http.Error(w, "Inform sem SerialNumber", http.StatusBadRequest)
 		return
+	}
+	if b, _ := s.isBlocked(ctx, in.DeviceID.SerialNumber, ip); b {
+		drop()
 	}
 	if len(in.Params) > maxParams {
 		in.Params = in.Params[:maxParams]
@@ -504,6 +522,10 @@ func (s *Server) next(ctx context.Context, w http.ResponseWriter, se *session) {
 		s.end(ctx, w, se)
 		return
 	}
+	if se.Recovery != 0 && !s.mayDeliver(ctx, se) {
+		s.end(ctx, w, se)
+		return
+	}
 	st := se.Steps[0]
 	se.Steps = se.Steps[1:]
 	se.Cur = &st
@@ -515,6 +537,10 @@ func (s *Server) next(ctx context.Context, w http.ResponseWriter, se *session) {
 		b = cwmp.GetParameterValues(id, st.Names)
 	case "spv":
 		b = cwmp.SetParameterValues(id, st.Values, "qacs-"+itoa(se.MsgID))
+	case "add":
+		b = cwmp.AddObject(id, st.Object, "qacs-"+itoa(se.MsgID))
+	case "del":
+		b = cwmp.DeleteObject(id, st.Object, "qacs-"+itoa(se.MsgID))
 	case "reboot":
 		b = cwmp.Reboot(id, "qacs-task-"+itoa(int(st.TaskID)))
 	case "factory_reset":
@@ -574,6 +600,8 @@ func (s *Server) handleResponse(ctx context.Context, se *session, msg *cwmp.Mess
 	case "cfg_read":
 		se.CfgBuf = append(se.CfgBuf, msg.Params...)
 		s.readDone(ctx, se, cur)
+	case "rec_add":
+		s.recoveryAdded(ctx, se, cur, msg.Object)
 	case "cfg_write":
 		s.wrote(ctx, se, cur, msg.Status)
 	case "pppoe_check":
@@ -633,7 +661,19 @@ func (s *Server) handleFault(ctx context.Context, se *session, cur *step, f *cwm
 		s.settingsDone(ctx, se, cur, "refused", f.Error())
 	case "cfg_read":
 		s.readDone(ctx, se, cur) // a CPE não tem esse caminho: segue com o que ela mostrou
-	case "diag_start", "diag_result", "reboot", "cfg_write", "factory_reset", "download":
+	case "rec_mgmt":
+		if !retryAlt(se, cur) {
+			s.St.RecoveryNote(ctx, se.Recovery, "O roteador não aceitou o endereço e a senha do ACS ("+faultText(f)+"). A internet volta, mas ele não aparece no painel.")
+		}
+	case "cfg_write":
+		if retryAlt(se, cur) {
+			return
+		}
+		s.failTask(ctx, cur.TaskID, faultText(f), f.Code)
+		if cur.Object != "" { // a conexão criada ficou vazia: não deixa sobra no aparelho
+			se.Steps = append([]step{{Kind: "del", Purpose: "rec_del", Object: cur.Object}}, se.Steps...)
+		}
+	case "diag_start", "diag_result", "reboot", "rec_add", "factory_reset", "download":
 		s.failTask(ctx, cur.TaskID, faultText(f), f.Code)
 	}
 }

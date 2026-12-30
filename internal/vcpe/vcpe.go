@@ -8,10 +8,12 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,11 +36,12 @@ type CPE struct {
 	started time.Time
 	client  *http.Client
 	auth    string
-	pending []string // eventos do próximo Inform
-	redial  bool     // o login PPPoE mudou: cai e volta
-	done    string   // TransferComplete a mandar
-	Log     []string // métodos recebidos na última sessão
-	Got     string   // SHA-256 do último firmware baixado
+	pending []string            // eventos do próximo Inform
+	redial  bool                // o login PPPoE mudou: cai e volta
+	done    string              // TransferComplete a mandar
+	Log     []string            // métodos recebidos na última sessão
+	OnRPC   func(method string) // chamado antes de responder a cada pedido do ACS
+	Got     string              // SHA-256 do último firmware baixado
 }
 
 const factory = `DeviceInfo.SoftwareVersion=1.15.1 Build 250917|string
@@ -46,6 +49,9 @@ DeviceInfo.HardwareVersion=MR30G 1.20|string
 DeviceInfo.UpTime=0|unsignedInt
 ManagementServer.PeriodicInformInterval=86400|unsignedInt
 ManagementServer.PeriodicInformEnable=1|boolean
+ManagementServer.URL=|string
+ManagementServer.Username=|string
+ManagementServer.Password=|string
 ManagementServer.ConnectionRequestURL=|string
 ManagementServer.ConnectionRequestUsername=|string
 ManagementServer.ConnectionRequestPassword=|string
@@ -116,6 +122,38 @@ func (c *CPE) Reset() {
 	c.pending = []string{"0 BOOTSTRAP", "1 BOOT"}
 }
 
+// Dynamic volta ao padrão de fábrica em IP dinâmico, sem conexão PPPoE e sem a senha do ACS, como sai da caixa.
+func (c *CPE) Dynamic() {
+	c.Reset()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.User, c.Pass, c.auth = "", "", ""
+	var keep []string
+	for _, n := range c.order {
+		if strings.HasPrefix(n, "Device.PPP.") {
+			delete(c.vals, n)
+			continue
+		}
+		keep = append(keep, n)
+	}
+	c.order = keep
+	c.add("Device.IP.Interface.1.Enable", "1", "boolean")
+	c.add("Device.IP.Interface.1.LowerLayers", "Device.Ethernet.Link.1.", "string")
+	c.add("Device.DHCPv4.Client.1.Enable", "1", "boolean")
+	c.add("Device.DHCPv4.Client.1.Interface", "Device.IP.Interface.1.", "string")
+}
+
+func (c *CPE) add(n, v, t string) {
+	c.order = append(c.order, n)
+	c.vals[n] = &cwmp.ParameterValue{Name: n, Value: v, Type: t}
+}
+
+// From faz a CPE chamar a partir deste endereço (os testes usam 127.x.x.x).
+func (c *CPE) From(ip string) {
+	d := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(ip)}}
+	c.client.Transport = &http.Transport{DialContext: d.DialContext}
+}
+
 // Get lê um parâmetro (sem o "Device.").
 func (c *CPE) Get(n string) string {
 	c.mu.Lock()
@@ -170,13 +208,14 @@ func (c *CPE) post(ctx context.Context, body string) (int, string, error) {
 }
 
 var (
-	reID    = regexp.MustCompile(`<cwmp:ID[^>]*>([^<]*)</cwmp:ID>`)
-	reName  = regexp.MustCompile(`<string>([^<]*)</string>`)
-	reSet   = regexp.MustCompile(`(?s)<ParameterValueStruct><Name>([^<]*)</Name><Value[^>]*>([^<]*)</Value></ParameterValueStruct>`)
-	reURL   = regexp.MustCompile(`<URL>([^<]*)</URL>`)
-	reKey   = regexp.MustCompile(`<CommandKey>([^<]*)</CommandKey>`)
-	reSize  = regexp.MustCompile(`<FileSize>(\d+)</FileSize>`)
-	reTopic = regexp.MustCompile(`<soapenv:Body><cwmp:(\w+)`)
+	reID     = regexp.MustCompile(`<cwmp:ID[^>]*>([^<]*)</cwmp:ID>`)
+	reName   = regexp.MustCompile(`<string>([^<]*)</string>`)
+	reSet    = regexp.MustCompile(`(?s)<ParameterValueStruct><Name>([^<]*)</Name><Value[^>]*>([^<]*)</Value></ParameterValueStruct>`)
+	reObject = regexp.MustCompile(`<ObjectName>([^<]*)</ObjectName>`)
+	reURL    = regexp.MustCompile(`<URL>([^<]*)</URL>`)
+	reKey    = regexp.MustCompile(`<CommandKey>([^<]*)</CommandKey>`)
+	reSize   = regexp.MustCompile(`<FileSize>(\d+)</FileSize>`)
+	reTopic  = regexp.MustCompile(`<soapenv:Body><cwmp:(\w+)`)
 )
 
 func fault(code, msg, detail string) string {
@@ -226,6 +265,9 @@ func (c *CPE) Session(ctx context.Context, events ...string) error {
 			return fmt.Errorf("sessão: HTTP %d %s", code, body)
 		}
 		c.Log = append(c.Log, m[1])
+		if f := c.OnRPC; f != nil {
+			f(m[1])
+		}
 		next = envelope(id[1], c.answer(ctx, m[1], body))
 	}
 	return fmt.Errorf("sessão longa demais: %v", c.Log)
@@ -261,9 +303,36 @@ func (c *CPE) answer(ctx context.Context, method, body string) string {
 		}
 		for _, m := range xs {
 			c.vals[m[1]].Value = unescaper.Replace(m[2])
+			switch m[1] {
+			case "Device.ManagementServer.Username":
+				c.User = c.vals[m[1]].Value
+			case "Device.ManagementServer.Password":
+				c.Pass = c.vals[m[1]].Value
+			}
 			c.redial = c.redial || strings.HasPrefix(m[1], "Device.PPP.")
 		}
 		return `<cwmp:SetParameterValuesResponse><Status>0</Status></cwmp:SetParameterValuesResponse>`
+	case "AddObject":
+		if m := reObject.FindStringSubmatch(body); m != nil && m[1] == "Device.PPP.Interface." && c.Refuse != "AddObject" {
+			p := m[1] + "4."
+			for _, x := range []string{"Enable=0|boolean", "Username=|string", "Password=|string", "ConnectionStatus=Connected|string", "LowerLayers=|string"} {
+				n, v, _ := strings.Cut(x, "=")
+				v, t, _ := strings.Cut(v, "|")
+				c.add(p+n, v, t)
+			}
+			return `<cwmp:AddObjectResponse><InstanceNumber>4</InstanceNumber><Status>0</Status></cwmp:AddObjectResponse>`
+		}
+		return fault("9005", "Invalid parameter name", "")
+	case "DeleteObject":
+		if m := reObject.FindStringSubmatch(body); m != nil {
+			c.order = slices.DeleteFunc(c.order, func(n string) bool { return strings.HasPrefix(n, m[1]) })
+			for n := range c.vals {
+				if strings.HasPrefix(n, m[1]) {
+					delete(c.vals, n)
+				}
+			}
+		}
+		return `<cwmp:DeleteObjectResponse><Status>0</Status></cwmp:DeleteObjectResponse>`
 	case "Reboot":
 		c.started, c.pending = time.Now(), []string{"1 BOOT", "M Reboot"}
 		return `<cwmp:RebootResponse/>`

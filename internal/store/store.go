@@ -46,6 +46,16 @@ func (s *Store) Get(ctx context.Context, key, def string) string {
 	return v
 }
 
+// Read lê uma configuração e diz se o banco falhou ("" = não existe).
+func (s *Store) Read(ctx context.Context, key string) (string, error) {
+	var v string
+	err := s.DB.QueryRow(ctx, `SELECT value FROM settings WHERE key=$1`, key).Scan(&v)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return v, err
+}
+
 // GetInt / GetFloat: atalhos.
 func (s *Store) GetInt(ctx context.Context, key string, def int) int {
 	if n, err := strconv.Atoi(s.Get(ctx, key, "")); err == nil {
@@ -134,10 +144,11 @@ type Task struct {
 
 const taskCols = `id, cpe_id::text, type, COALESCE(params,'{}'::jsonb), status, COALESCE(result,'{}'::jsonb)`
 
-// OpenTasks devolve as tarefas na fila (não vencidas) da CPE, mais antigas primeiro.
+// OpenTasks devolve as tarefas na fila (não vencidas) da CPE, mais antigas primeiro. As de uma recuperação só saem
+// pela rede de recuperação, para o endereço que foi liberado.
 func (s *Store) OpenTasks(ctx context.Context, cpeID string) ([]Task, error) {
 	return s.tasks(ctx, `SELECT `+taskCols+` FROM cpe_tasks
-		WHERE cpe_id=$1 AND status='queued' AND expires_at > now() ORDER BY id LIMIT 5`, cpeID)
+		WHERE cpe_id=$1 AND status='queued' AND expires_at > now() AND NOT COALESCE(params ? 'recovery', false) ORDER BY id LIMIT 5`, cpeID)
 }
 
 // WaitingTasks devolve as que a CPE já recebeu e que terminam quando ela volta (login PPPoE, firmware).
@@ -204,7 +215,7 @@ func (s *Store) RunningDiagnostic(ctx context.Context, cpeID string) (*Task, err
 	return &t, err
 }
 
-// SetTask muda o estado de uma tarefa (running, done, failed).
+// SetTask muda o estado de uma tarefa aberta (running, done, failed). Terminada ou cancelada, ela não muda mais.
 func (s *Store) SetTask(ctx context.Context, id int64, status string, result any, errCode string) error {
 	var res []byte
 	if result != nil {
@@ -214,7 +225,7 @@ func (s *Store) SetTask(ctx context.Context, id int64, status string, result any
 		finished_at = CASE WHEN $2 IN ('done','failed','expired') THEN now() ELSE finished_at END,
 		secret_enc = CASE WHEN $2 IN ('done','failed','expired') THEN NULL ELSE secret_enc END,
 		expires_at = CASE WHEN $2='running' THEN GREATEST(expires_at, now() + interval '10 minutes') ELSE expires_at END
-		WHERE id=$1`, id, status, res, errCode)
+		WHERE id=$1 AND status IN ('queued','running')`, id, status, res, errCode)
 	return err
 }
 

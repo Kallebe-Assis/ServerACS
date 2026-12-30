@@ -312,7 +312,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 
 // AllPermissions: lista fechada (a tela de perfis mostra estas caixas).
 var AllPermissions = []string{"cpes.view", "cpes.sync", "cpes.diagnostics", "cpes.reboot", "cpes.link", "cpes.secrets.view", "cpes.tree",
-	"cpes.delete", "cpes.wifi.write", "cpes.pppoe.write", "cpes.factory_reset", "firmware.manage", "ztp.manage", "drivers.manage", "alerts.manage", "field.use", "users.manage", "settings.manage", "backups.manage", "audit.view"}
+	"cpes.delete", "cpes.wifi.write", "cpes.pppoe.write", "cpes.factory_reset", "firmware.manage", "ztp.manage", "recovery.manage", "drivers.manage", "alerts.manage", "field.use", "users.manage", "settings.manage", "backups.manage", "audit.view"}
 
 func (s *Server) updateRole(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)

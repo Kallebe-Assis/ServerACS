@@ -130,6 +130,7 @@ const PAGES = [
   ['/cpes', 'CPEs', 'cpes.view', pageCPEs],
   ['/alertas', 'Alertas', 'cpes.view', pageAlerts],
   ['/sem-vinculo', 'Sem vínculo', 'cpes.view', pageUnlinked],
+  ['/recuperacao', 'Recuperação', 'recovery.manage', pageRecovery],
   ['/campo', 'Modo Campo', 'field.use', null],
   ['/adocao', 'Adoção', 'settings.manage', pageAdoption],
   ['/automatica', 'Configuração automática', 'ztp.manage', pageProvisions],
@@ -141,7 +142,7 @@ const PAGES = [
   ['/sistema', 'Sistema', null, pageSystem],
   ['/conta', 'Minha conta', null, pageAccount],
 ];
-const GROUPS = [['', ['/', '/cpes', '/alertas', '/sem-vinculo', '/campo']], ['Configuração', ['/adocao', '/automatica', '/firmware', '/drivers', '/usuarios', '/configuracoes']], ['Registro', ['/auditoria', '/sistema']]];
+const GROUPS = [['', ['/', '/cpes', '/alertas', '/sem-vinculo', '/recuperacao', '/campo']], ['Configuração', ['/adocao', '/automatica', '/firmware', '/drivers', '/usuarios', '/configuracoes']], ['Registro', ['/auditoria', '/sistema']]];
 const allowed = () => PAGES.filter(x => !x[2] || can(x[2]));
 function go(path) { history.pushState(null, '', path); route(); scrollTo(0, 0); }
 window.addEventListener('popstate', route);
@@ -235,6 +236,7 @@ document.addEventListener('click', async e => { const b = e.target.closest('[dat
 
 // Alertas abertos no menu e aviso da guarda de disco no topo de toda tela.
 async function refreshSummary() {
+  if (can('recovery.manage')) api('/recovery/pending').then(r => { const n = document.querySelector('a[data-nav="/recuperacao"]'); if (n) n.innerHTML = '<span>Recuperação</span>' + (r.pending ? `<span class="badge warn" title="Esperando liberação">${r.pending}</span>` : ''); }).catch(() => {});
   try {
     const s = await api('/alerts/summary');
     const a = document.querySelector('a[data-nav="/alertas"]');
@@ -255,11 +257,12 @@ const ACTIONS = { 'auth.login': 'Entrou no painel', 'setup.first_admin': 'Criou 
   'backup.config_send': 'Enviou backup à Central', 'backup.s3_upload': 'Backup enviado ao S3', 'cpe.acs_write': 'Gravou na CPE', 'cpe.delete': 'Apagou CPE', 'cpe.export': 'Baixou a planilha de CPEs', 'cpe.notes': 'Anotou na CPE', 'user.profile': 'Mudou os próprios dados', 'user.sessions_ended': 'Encerrou sessões', 'cpe.link_auto': 'Voltou ao vínculo automático', 'cpe.link_manual': 'Vinculou assinante',
   'cpe.task.sync': 'Pediu sincronização', 'cpe.task.ping': 'Pediu ping', 'cpe.task.traceroute': 'Pediu traceroute', 'cpe.task.reboot': 'Reiniciou CPE', 'cpe.task.sync_bulk': 'Sincronizou uma lista', 'cpe.task.wifi': 'Mudou o Wi-Fi', 'cpe.task.pppoe': 'Trocou o login PPPoE', 'cpe.task.firmware': 'Atualizou o firmware', 'cpe.task.factory_reset': 'Voltou CPE ao padrão de fábrica',
   'firmware.upload': 'Enviou firmware', 'firmware.delete': 'Apagou firmware', 'ztp.save': 'Salvou configuração automática', 'ztp.delete': 'Apagou configuração automática', 'ztp.apply': 'Aplicou configuração automática', 'drivers.delete': 'Apagou driver', 'drivers.import': 'Importou driver',
+  'recovery.release': 'Liberou roteador na recuperação', 'recovery.cancel': 'Cancelou uma liberação', 'recovery.block': 'Bloqueou roteador', 'recovery.unblock': 'Desbloqueou roteador', 'recovery.network': 'Mudou a rede de recuperação',
   'role.update': 'Mudou um perfil', 'settings.acs': 'Mudou ajustes da Adoção', 'settings.backup_s3': 'Mudou o backup no S3', 'settings.netquasar': 'Mudou a integração NetQuasar', 'settings.system': 'Mudou rede ou retenção', 'settings.update_token': 'Mudou o token de atualização',
   'system.disk_guard': 'Guarda de disco', 'system.update': 'Atualizou o servidor', 'user.2fa_disabled': 'Desligou o 2FA', 'user.2fa_enabled': 'Ligou o 2FA', 'user.create': 'Criou usuário', 'user.password_changed': 'Trocou a própria senha', 'user.update': 'Mudou usuário' };
 const LABELS = { manufacturer: 'fabricante', product_class: 'modelo', ip: 'IP', from: 'de', to: 'para', inform_interval: 'intervalo de informe', state: '', value: '', connection_request_credentials: 'credenciais de chamada', fault: 'erro da CPE', host: 'destino', email: 'e-mail',
   rx_power: 'sinal RX', limit: 'limite', serial_number: 'serial', permissions: 'permissões', require_2fa: 'exige 2FA', role_id: 'perfil nº', id: 'nº', active: 'ativo', reset_2fa: '2FA zerado', on: 'ligada', used_pct: 'disco usado (%)', enabled: 'ligado', threshold: 'limite', window_min: 'janela (min)',
-  type: 'tipo', matched: 'CPEs', q: 'busca', status: 'situação', interval: 'intervalo (s)', regenerated_password: 'senha do ACS trocada', login: 'login', removed: 'removido', name: 'nome', sessions: 'sessões', notes: 'anotação', tag: 'versão', message: '', networks: 'redes', index: 'rede nº', ssid: 'nome', band: 'banda (GHz)', password: 'senha nova', channel: 'canal', username: 'login', vlan: 'VLAN', firmware_id: 'arquivo nº', version: 'versão', sha256: 'SHA-256', provision: 'cadastro nº' };
+  type: 'tipo', matched: 'CPEs', q: 'busca', status: 'situação', interval: 'intervalo (s)', regenerated_password: 'senha do ACS trocada', login: 'login', removed: 'removido', name: 'nome', sessions: 'sessões', notes: 'anotação', tag: 'versão', message: '', networks: 'redes', index: 'rede nº', ssid: 'nome', band: 'banda (GHz)', password: 'senha nova', channel: 'canal', username: 'login', vlan: 'VLAN', firmware_id: 'arquivo nº', version: 'versão', sha256: 'SHA-256', provision: 'cadastro nº', reason: 'motivo', network: 'rede' };
 const WORDS = { set: 'gravado', refused: 'recusado pela CPE', true: 'sim', false: 'não' };
 function human(v) {
   if (v == null || v === '') return '';
@@ -267,7 +270,7 @@ function human(v) {
   if (typeof v === 'object') return Object.entries(v).map(([k, x]) => { const t = human(x), l = LABELS[k] ?? k.replace(/_/g, ' '); return !t ? '' : l ? l + ': ' + t : t; }).filter(Boolean).join(' · ');
   return WORDS[v] || PERMS[v] || STATUS[v] || ALERTS[v] || String(v);
 }
-const TERR = { unsupported: 'O driver desta CPE não faz este diagnóstico.', cpe_did_not_connect: 'A CPE não se conectou a tempo (30 minutos).', no_result: 'A CPE recebeu o pedido, mas não mandou o resultado.', not_applied: '', firmware_gone: '' };
+const TERR = { blocked: 'Cancelada: o roteador foi bloqueado.', cancelled: 'A liberação foi cancelada.', replaced: 'Trocada pela configuração da recuperação.', unsupported: 'O driver desta CPE não faz este diagnóstico.', cpe_did_not_connect: 'A CPE não se conectou a tempo (30 minutos).', no_result: 'A CPE recebeu o pedido, mas não mandou o resultado.', not_applied: '', firmware_gone: '' };
 const LATE = { pppoe: 'A CPE recebeu o login novo e não voltou em 30 minutos. Confira o login, a senha e a VLAN; se ela continuar offline, a correção é no local.', firmware: 'A CPE recebeu o pedido, mas não confirmou a gravação em 60 minutos. Confira a versão dela.' };
 // Códigos de recusa do TR-069. O texto original da CPE vai junto, para o suporte do fabricante.
 const CWMP = { 9000: 'a CPE não tem este comando', 9001: 'a CPE não permite', 9002: 'erro interno da CPE', 9003: 'a CPE não aceitou os valores', 9004: 'a CPE está sem recursos para isto agora', 9005: 'este recurso não existe no firmware dela', 9007: 'valor não aceito', 9008: 'a CPE não deixa gravar este parâmetro', 9010: 'a CPE não conseguiu baixar o arquivo', 9016: 'a CPE não alcançou o servidor do arquivo', 9018: 'o arquivo está corrompido ou não serve neste modelo', 9019: 'a CPE recusou o arquivo: sem a assinatura do fabricante' };
@@ -311,6 +314,8 @@ const cpeMenu = (c, { task, reload, gone, extra = [], manage = [] }) => [...extr
   can('cpes.link') && c.link_source === 'manual' && ['Voltar ao vínculo automático', () => api(`/cpes/${c.id}/link`, { method: 'PUT', body: { auto: true } }).then(reload, e => toast(e.message, true))],
   can('cpes.reboot') && ['Reiniciar', () => askTask(c, 'reboot', task), 'danger'],
   manage.length > 0 && can('cpes.factory_reset') && ['Voltar ao padrão de fábrica', () => factoryDialog(c, task), 'danger'],
+  can('recovery.manage') && !c.blocked && ['Bloquear no ACS', () => blockDialog(c.serial_number, reload), 'danger'],
+  can('recovery.manage') && c.blocked && ['Desbloquear', () => unblock(c.serial_number, reload)],
   can('cpes.delete') && ['Apagar do painel', () => deleteDialog(c, gone), 'danger']];
 
 // ---------- páginas ----------
@@ -491,7 +496,7 @@ async function pageCPE(el, id) {
     el.querySelector('#more').onclick = e => openMenu(e, cpeMenu(c, { task: watch, manage: manageMenu(c, watch), reload: refresh, gone: () => go(cpesURL) }));
   };
   const alerts = async () => { const xs = await api('/alerts?cpe=' + id).catch(() => []);
-    el.querySelector('#al').innerHTML = xs.map(a => `<div class="banner ${a.severity === 'critical' ? 'bad' : ''}">${alertText(a)} <span class="small muted">desde ${esc(fmtDate(a.opened_at))}</span></div>`).join(''); };
+    el.querySelector('#al').innerHTML = (c.blocked ? '<div class="banner bad">Este roteador está bloqueado: o ACS derruba a conexão dele e não manda nada.</div>' : '') + xs.map(a => `<div class="banner ${a.severity === 'critical' ? 'bad' : ''}">${alertText(a)} <span class="small muted">desde ${esc(fmtDate(a.opened_at))}</span></div>`).join(''); };
   const refresh = async () => { c = await api('/cpes/' + id); head(); alerts(); if (tab === 'geral') general(); };
 
   // Acompanha a ação até a CPE responder e mostra o resultado no topo.
@@ -649,7 +654,7 @@ async function pageUsers(el) {
     onOk: async f => { const d = Object.fromEntries(new FormData(f)); d.role_id = +d.role_id; await api('/users', { method: 'POST', body: d }); again(); } });
 }
 const PERMS = { 'cpes.view': 'ver CPEs', 'cpes.secrets.view': 'ver senhas', 'cpes.sync': 'sincronizar', 'cpes.reboot': 'reiniciar', 'cpes.diagnostics': 'fazer ping e traceroute', 'cpes.tree': 'ver parâmetros (API)', 'cpes.link': 'vincular assinante',
-  'cpes.wifi.write': 'mudar o Wi-Fi', 'cpes.pppoe.write': 'trocar o login PPPoE', 'cpes.factory_reset': 'voltar ao padrão de fábrica', 'firmware.manage': 'enviar e atualizar firmware', 'ztp.manage': 'cadastrar configuração automática', 'cpes.delete': 'apagar CPE', 'drivers.manage': 'gerenciar drivers', 'alerts.manage': 'reconhecer alertas e mudar regras', 'field.use': 'usar o Modo Campo', 'users.manage': 'gerenciar usuários', 'settings.manage': 'mudar configurações e atualizar', 'backups.manage': 'gerenciar backups', 'audit.view': 'ver auditoria' };
+  'cpes.wifi.write': 'mudar o Wi-Fi', 'cpes.pppoe.write': 'trocar o login PPPoE', 'cpes.factory_reset': 'voltar ao padrão de fábrica', 'firmware.manage': 'enviar e atualizar firmware', 'ztp.manage': 'cadastrar configuração automática', 'recovery.manage': 'liberar e bloquear roteadores', 'cpes.delete': 'apagar CPE', 'drivers.manage': 'gerenciar drivers', 'alerts.manage': 'reconhecer alertas e mudar regras', 'field.use': 'usar o Modo Campo', 'users.manage': 'gerenciar usuários', 'settings.manage': 'mudar configurações e atualizar', 'backups.manage': 'gerenciar backups', 'audit.view': 'ver auditoria' };
 
 async function pageAudit(el) {
   el.innerHTML = `<div class="head"><h2>Auditoria</h2></div><div class="toolbar">${searchBox('', 'Pessoa, IP, serial ou ação')}<select id="who" aria-label="Quem"><option value="user">Feito por pessoas</option><option value="system">Feito pelo sistema</option><option value="">Tudo</option></select></div><div id="list">${bones(8)}</div>`;

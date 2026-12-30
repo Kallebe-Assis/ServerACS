@@ -54,6 +54,7 @@ type Message struct {
 	Inform *Inform
 	Params []ParameterValue // GetParameterValuesResponse
 	Status int              // SetParameterValuesResponse / DownloadResponse…: 0 = aplicado, 1 = aceito, aplica depois
+	Object string           // AddObjectResponse: número do objeto criado
 	Key    string           // TransferComplete: CommandKey do Download
 	Fault  *Fault
 	Raw    []byte // corpo do método (para os que não tratamos)
@@ -100,7 +101,8 @@ type transferXML struct {
 }
 
 type statusXML struct {
-	Status int `xml:"Status"`
+	Status int    `xml:"Status"`
+	Object string `xml:"InstanceNumber"`
 }
 
 type faultXML struct {
@@ -214,7 +216,7 @@ func decodeMethod(dec *xml.Decoder, se *xml.StartElement, m *Message) error {
 		if err := dec.DecodeElement(&x, se); err != nil {
 			return err
 		}
-		m.Status = x.Status
+		m.Status, m.Object = x.Status, strings.TrimSpace(x.Object)
 	case "Fault":
 		var x faultXML
 		if err := dec.DecodeElement(&x, se); err != nil {
@@ -320,6 +322,16 @@ func SetParameterValues(id string, params []ParameterValue, key string) []byte {
 	}
 	fmt.Fprintf(&b, "</ParameterList><ParameterKey>%s</ParameterKey></cwmp:SetParameterValues>", esc(key))
 	return envelope(id, b.String())
+}
+
+// AddObject cria uma instância (path termina em "."); a CPE responde com o número dela.
+func AddObject(id, path, key string) []byte {
+	return envelope(id, "<cwmp:AddObject><ObjectName>"+esc(path)+"</ObjectName><ParameterKey>"+esc(key)+"</ParameterKey></cwmp:AddObject>")
+}
+
+// DeleteObject apaga uma instância.
+func DeleteObject(id, path, key string) []byte {
+	return envelope(id, "<cwmp:DeleteObject><ObjectName>"+esc(path)+"</ObjectName><ParameterKey>"+esc(key)+"</ParameterKey></cwmp:DeleteObject>")
 }
 
 // Reboot pede reinício (a CPE manda "M Reboot" com a CommandKey no próximo Inform).

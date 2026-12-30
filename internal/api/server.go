@@ -163,6 +163,14 @@ func (s *Server) Handler() http.Handler {
 				r.With(s.perm("ztp.manage")).Delete("/provisions/{pid}", s.deleteProvision)
 				r.With(s.perm("ztp.manage")).Post("/provisions/{pid}/apply", s.applyProvision)
 
+				r.With(s.perm("recovery.manage")).Get("/recovery", s.listRecovery)
+				r.With(s.perm("recovery.manage")).Get("/recovery/pending", s.pendingRecovery)
+				r.With(s.perm("recovery.manage")).Post("/recovery/{rid}/release", s.releaseRecovery)
+				r.With(s.perm("recovery.manage")).Post("/recovery/{rid}/cancel", s.cancelRecovery)
+				r.With(s.perm("recovery.manage")).Post("/blocks", s.addBlock)
+				r.With(s.perm("recovery.manage")).Delete("/blocks/{serial}", s.deleteBlock)
+				r.With(s.perm("settings.manage")).Put("/recovery/network", s.putRecoveryNetwork)
+
 				r.With(s.perm("cpes.view")).Get("/alerts", s.listAlerts)
 				r.With(s.perm("cpes.view")).Get("/alerts/summary", s.alertSummary)
 				r.With(s.perm("alerts.manage")).Post("/alerts/{id}/ack", s.ackAlert)

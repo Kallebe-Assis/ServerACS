@@ -109,11 +109,17 @@ func (s *Store) AddTask(ctx context.Context, t NewTask) (int64, error) {
 	return id, err
 }
 
+// ErrTaskClosed: a ação foi cancelada ou venceu enquanto a CPE respondia.
+var ErrTaskClosed = errors.New("a ação foi cancelada")
+
 // WaitTask deixa a ação rodando por mais um prazo: a CPE recebeu e só vai confirmar depois (voltou com o login novo,
 // terminou de gravar o firmware).
 func (s *Store) WaitTask(ctx context.Context, id int64, ttl string, result any) error {
 	res, _ := json.Marshal(result)
-	_, err := s.DB.Exec(ctx, `UPDATE cpe_tasks SET status='running', result=$2, expires_at=now() + $3::interval WHERE id=$1`, id, res, ttl)
+	tag, err := s.DB.Exec(ctx, `UPDATE cpe_tasks SET status='running', result=$2, expires_at=now() + $3::interval WHERE id=$1 AND status IN ('queued','running')`, id, res, ttl)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrTaskClosed
+	}
 	return err
 }
 

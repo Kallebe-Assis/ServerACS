@@ -161,7 +161,7 @@ func (s *Server) bulkSync(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.St.DB.Query(ctx, `INSERT INTO cpe_tasks(cpe_id, type, requested_by, expires_at)
 		SELECT c.id, 'sync', $`+strconv.Itoa(len(args))+`, now() + interval '30 minutes'
 		FROM cpes c LEFT JOIN subscribers sb ON sb.id=c.subscriber_id
-		WHERE `+cond+` AND NOT EXISTS (SELECT 1 FROM cpe_tasks t WHERE t.cpe_id=c.id AND t.type='sync' AND t.status IN ('queued','running'))
+		WHERE `+cond+` AND NOT EXISTS (SELECT 1 FROM cpe_blocks b WHERE b.serial=upper(c.serial_number)) AND NOT EXISTS (SELECT 1 FROM cpe_tasks t WHERE t.cpe_id=c.id AND t.type='sync' AND t.status IN ('queued','running'))
 		RETURNING cpe_id::text`, args...)
 	if err != nil {
 		logErr("bulkSync", err)
@@ -203,7 +203,7 @@ func (s *Server) pokeMany(ids []string) {
 		}
 		var crURL, crUser string
 		var crPass []byte
-		if s.St.DB.QueryRow(ctx, `SELECT connection_request_url, conn_req_user, conn_req_pass_enc FROM cpes WHERE id=$1`, id).Scan(&crURL, &crUser, &crPass) != nil ||
+		if s.St.DB.QueryRow(ctx, `SELECT connection_request_url, conn_req_user, conn_req_pass_enc FROM cpes WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM cpe_blocks b WHERE b.serial=upper(serial_number))`, id).Scan(&crURL, &crUser, &crPass) != nil ||
 			crURL == "" || crUser == "" || len(crPass) == 0 {
 			continue
 		}

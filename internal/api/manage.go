@@ -365,6 +365,12 @@ func (s *Server) applyProvision(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "not_here", "Esta CPE ainda não chegou ao servidor. O cadastro é aplicado sozinho quando ela chegar.")
 		return
 	}
+	var blocked bool
+	must(s.St.DB.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM cpe_blocks WHERE serial=upper($1))`, serial).Scan(&blocked))
+	if blocked {
+		fail(w, 409, "blocked", msgBlocked)
+		return
+	}
 	n, err := s.St.QueueProvision(ctx, cpe, serial, userOf(r).Name, false)
 	must(err)
 	if n == 0 {

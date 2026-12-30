@@ -36,7 +36,8 @@ type Config struct {
 	GitHubAPI      string // QACS_GITHUB_API
 	MaxSessions    int    // QACS_CWMP_MAX_SESSIONS: pedidos simultâneos na porta CWMP (padrão pela faixa)
 
-	nets atomic.Pointer[[]netip.Prefix] // redes das CPEs vindas do painel (Configurações)
+	nets     atomic.Pointer[[]netip.Prefix] // redes das CPEs vindas do painel (Configurações)
+	recovery atomic.Pointer[[]netip.Prefix] // rede de recuperação (roteador resetado, sem senha)
 }
 
 func env(k, def string) string {
@@ -141,6 +142,28 @@ func (c *Config) Networks() []netip.Prefix {
 
 // SetNetworks troca as redes em vigor (lista vazia volta para QACS_CPE_NETWORKS).
 func (c *Config) SetNetworks(n []netip.Prefix) { c.nets.Store(&n) }
+
+// Recovery: a rede de recuperação (vazia = desligada).
+func (c *Config) Recovery() []netip.Prefix {
+	if p := c.recovery.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+// SetRecovery troca a rede de recuperação.
+func (c *Config) SetRecovery(n []netip.Prefix) { c.recovery.Store(&n) }
+
+// InRecovery diz se o endereço é da rede de recuperação.
+func (c *Config) InRecovery(a netip.Addr) bool {
+	a = a.Unmap()
+	for _, p := range c.Recovery() {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
 
 // DefaultMaxSessions: pedidos simultâneos na porta CWMP por processo, pela faixa (acima disso, 503 + Retry-After).
 func DefaultMaxSessions(tier int) int {

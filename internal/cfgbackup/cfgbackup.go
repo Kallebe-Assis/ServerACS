@@ -74,6 +74,7 @@ func Export(ctx context.Context, st *store.Store, appVersion string) ([]byte, ti
 		{"alert_rules", `SELECT type, enabled, threshold, window_min FROM alert_rules ORDER BY type`},
 		{"drivers", `SELECT definition FROM device_drivers WHERE source='upload' ORDER BY slug`},
 		{"subscribers", `SELECT pppoe_base, name, code, source, notes FROM subscribers WHERE source <> 'pppoe_auto' ORDER BY pppoe_base`},
+		{"blocks", `SELECT serial, reason, created_by FROM cpe_blocks ORDER BY serial`},
 		{"roles", `SELECT name, builtin, permissions, require_2fa FROM roles ORDER BY id`},
 		{"users", `SELECT u.name, u.email, u.password_hash, r.name AS role, u.active FROM users u JOIN roles r ON r.id=u.role_id ORDER BY u.id`},
 	}
@@ -134,6 +135,7 @@ type ImportResult struct {
 	AlertRules  int      `json:"alert_rules"`
 	Drivers     int      `json:"drivers"`
 	Subscribers int      `json:"subscribers"`
+	Blocks      int      `json:"blocks"`
 	Roles       int      `json:"roles"`
 	Users       int      `json:"users"`
 	Skipped     []string `json:"skipped"`
@@ -196,6 +198,9 @@ func Import(ctx context.Context, st *store.Store, raw []byte, opt ImportOptions)
 		}
 		if r.Key == store.KeyPanelAllowedIPs && r.Value != "" {
 			return "IPs permitidos no painel", errors.New("não restaurado, para não trancar o painel; confira em Configurações → Rede")
+		}
+		if r.Key == store.KeyRecoveryNetworks && r.Value != "" {
+			return "rede de recuperação", errors.New("não religada: ela aceita roteador sem senha; ligue em Recuperação → Rede")
 		}
 		_, err := sp.Exec(ctx, `INSERT INTO settings(key,value,updated_at) VALUES($1,$2,now())
 			ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, value_enc=NULL, updated_at=now()`, r.Key, r.Value)
@@ -291,6 +296,25 @@ func Import(ctx context.Context, st *store.Store, raw []byte, opt ImportOptions)
 			res.Subscribers++
 		}
 		return "assinante " + r.PPPoEBase, err
+	})
+
+	each("blocks", func(sp pgx.Tx, row json.RawMessage) (string, error) {
+		var r struct {
+			Serial string `json:"serial"`
+			Reason string `json:"reason"`
+			By     string `json:"created_by"`
+		}
+		if err := json.Unmarshal(row, &r); err != nil {
+			return "bloqueio", err
+		}
+		if r.Serial == "" {
+			return "bloqueio", errors.New("sem serial")
+		}
+		_, err := sp.Exec(ctx, `INSERT INTO cpe_blocks(serial,reason,created_by) VALUES(upper($1),$2,$3) ON CONFLICT (serial) DO NOTHING`, r.Serial, r.Reason, r.By)
+		if err == nil {
+			res.Blocks++
+		}
+		return "bloqueio " + r.Serial, err
 	})
 
 	if opt.Users {

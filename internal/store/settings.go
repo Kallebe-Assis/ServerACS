@@ -57,7 +57,19 @@ func (s *Store) Retention(ctx context.Context, key string) int {
 
 // LoadNetworks aplica em cfg as redes das CPEs gravadas no painel.
 func (s *Store) LoadNetworks(ctx context.Context, cfg *config.Config) {
-	v := s.Get(ctx, KeyCPENetworks, "")
+	rec, err := s.Read(ctx, KeyRecoveryNetworks)
+	if err != nil {
+		return // banco fora: continuam valendo as que já estavam
+	}
+	v, err := s.Read(ctx, KeyCPENetworks)
+	if err != nil {
+		return
+	}
+	if nets, err := config.ParsePrefixes(rec); err != nil {
+		log.Printf("configurações: rede de recuperação inválida no banco (%v); a anterior continua valendo", err)
+	} else {
+		cfg.SetRecovery(nets)
+	}
 	if v == "" {
 		cfg.SetNetworks(nil)
 		return

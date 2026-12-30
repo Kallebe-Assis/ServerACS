@@ -46,7 +46,7 @@ var (
 	flPass     = flag.String("pass", "", "senha do ACS")
 	flN        = flag.Int("n", 1000, "quantidade de CPEs")
 	flStart    = flag.Int("start", 0, "primeiro índice (para rodar vários simuladores sem repetir serial)")
-	flMode     = flag.String("mode", "storm", "storm (todas de uma vez), steady (informe periódico) ou live (uma CPE que guarda o que gravam)")
+	flMode     = flag.String("mode", "storm", "storm (todas de uma vez), steady (informe periódico) live (uma CPE que guarda o que gravam) ou reset (roteador resetado, sem senha, na rede de recuperação)")
 	flC        = flag.Int("c", 200, "sessões simultâneas no máximo (storm)")
 	flInterval = flag.Int("interval", 300, "intervalo de informe em segundos (steady)")
 	flDuration = flag.Duration("duration", 10*time.Minute, "duração (steady)")
@@ -55,6 +55,7 @@ var (
 	flJSON     = flag.String("json", "", "grava o resumo final em JSON neste arquivo")
 	flOUI      = flag.String("oui", "5A1A00", "OUI das CPEs")
 	flBadSig   = flag.Float64("bad-signal", 0.03, "fração de CPEs com sinal crítico")
+	flFrom     = flag.String("from", "127.0.9.10", "reset: endereço de onde o roteador chama até receber o PPPoE")
 	flHosts    = flag.Int("hosts", 3, "dispositivos na LAN por CPE")
 )
 
@@ -357,6 +358,11 @@ func (c *cpe) session(ctx context.Context, st *stats, events ...string) (retry t
 // live: uma CPE com memória. Sai com Ctrl+C.
 func live(ctx context.Context) error {
 	c := vcpe.New(*flURL, *flUser, *flPass, fmt.Sprintf("00EBD8%06X", *flStart+0x4E58B3))
+	home := *flMode != "reset"
+	if !home {
+		c.Dynamic()
+		c.From(*flFrom)
+	}
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return err
@@ -379,6 +385,10 @@ func live(ctx context.Context) error {
 		} else if len(c.Log) > 0 {
 			fmt.Println(time.Now().Format("15:04:05"), ev, c.Log)
 		}
+		if !home && c.Get("PPP.Interface.4.Username") != "" { // recebeu o PPPoE: volta pela rede normal
+			home = true
+			c.From("127.0.0.1")
+		}
 		wait := time.Duration(*flInterval) * time.Second
 		if c.Pending() { // reiniciou, resetou ou trocou de login: volta logo
 			wait = 4 * time.Second
@@ -396,13 +406,13 @@ func live(ctx context.Context) error {
 
 func main() {
 	flag.Parse()
-	if *flPass == "" {
+	if *flPass == "" && *flMode != "reset" {
 		fmt.Fprintln(os.Stderr, "informe -pass (senha do ACS em Adoção)")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if *flMode == "live" {
+	if *flMode == "live" || *flMode == "reset" {
 		if err := live(ctx); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

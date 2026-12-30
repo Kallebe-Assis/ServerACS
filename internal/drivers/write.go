@@ -308,6 +308,8 @@ func (c pppConn) up() bool {
 	return strings.EqualFold(s, "Connected") || s == "" && strings.EqualFold(c.fields["Status"], "Up")
 }
 
+var errNoPPP = errors.New("esta CPE não tem uma conexão PPPoE criada; crie a conexão nela primeiro")
+
 // findPPP acha a conexão da internet. Na dúvida entre duas, recusa: mexer na errada derrubaria a gerência.
 func findPPP(params []cwmp.ParameterValue) (*pppConn, error) {
 	var all []pppConn
@@ -326,7 +328,7 @@ func findPPP(params []cwmp.ParameterValue) (*pppConn, error) {
 		all[i].fields[m[2]] = p.Value
 	}
 	if len(all) == 0 {
-		return nil, errors.New("esta CPE não tem uma conexão PPPoE criada; crie a conexão nela primeiro")
+		return nil, errNoPPP
 	}
 	for _, keep := range []func(pppConn) bool{
 		func(c pppConn) bool { return c.fields["Username"] != "" },

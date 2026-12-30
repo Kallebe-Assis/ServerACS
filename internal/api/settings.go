@@ -63,6 +63,13 @@ func ipAllowed(ip string, nets []netip.Prefix) bool {
 // o NetQuasar tem autenticação própria e passa direto.
 func (s *Server) panelGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// a rede de recuperação não alcança nada do painel, nem a tela de entrada
+		if a, err := netip.ParseAddrPort(r.RemoteAddr); err == nil && s.Cfg.InRecovery(a.Addr()) {
+			panic(http.ErrAbortHandler)
+		}
+		if a, err := netip.ParseAddr(s.clientIP(r)); err == nil && s.Cfg.InRecovery(a) {
+			panic(http.ErrAbortHandler)
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/v1/integrations/netquasar/") || r.URL.Path == "/api/v1/health" || r.URL.Path == "/api/health" {
 			next.ServeHTTP(w, r)
 			return

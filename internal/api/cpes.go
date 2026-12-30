@@ -169,7 +169,8 @@ func (s *Server) getCPE(w http.ResponseWriter, r *http.Request) {
 			c.conn_req_state, c.inform_interval_s, c.desired_interval_s, c.interval_state, c.rx_power, c.tx_power, c.temperature,
 			c.uptime_s, c.wifi, c.resources, c.last_inform_at, c.last_boot_at, c.last_events, c.status, c.first_seen_at, c.updated_at, c.notes,
 			sb.name AS subscriber_name, sb.code AS subscriber_code,
-			EXISTS (SELECT 1 FROM user_favorites f WHERE f.cpe_id=c.id AND f.user_id=$2) AS favorite
+			EXISTS (SELECT 1 FROM user_favorites f WHERE f.cpe_id=c.id AND f.user_id=$2) AS favorite,
+			EXISTS (SELECT 1 FROM cpe_blocks b WHERE b.serial=upper(c.serial_number)) AS blocked
 		FROM cpes c LEFT JOIN subscribers sb ON sb.id=c.subscriber_id WHERE c.id=$1) x`, id, userOf(r).ID).Scan(&raw)
 	if err != nil {
 		if !isNoRows(err) {
@@ -340,8 +341,12 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		params = map[string]string{"host": in.Host}
 	}
 	ctx := r.Context()
-	var exists bool
-	must(s.St.DB.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM cpes WHERE id=$1)`, id).Scan(&exists))
+	var exists, blocked bool
+	must(s.St.DB.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM cpes WHERE id=$1), EXISTS (SELECT 1 FROM cpes c JOIN cpe_blocks b ON b.serial=upper(c.serial_number) WHERE c.id=$1)`, id).Scan(&exists, &blocked))
+	if blocked {
+		fail(w, 409, "blocked", msgBlocked)
+		return
+	}
 	if !exists {
 		fail(w, 404, "not_found", "CPE não encontrada.")
 		return

@@ -50,7 +50,7 @@ O projeto completo, com todas as decisões (D1 a D33) e as fases seguintes, est�
 
 | Faz na versão 0.3 | Fica para depois |
 |---|---|
-| Recebe os informes TR-069 de qualquer CPE TR-098 ou TR-181 | Criar conexões que a CPE não tem (ex.: um PPPoE do zero) |
+| Recebe os informes TR-069 de qualquer CPE TR-098 ou TR-181 | Criar conexões na rede normal (o PPPoE do zero só é criado na recuperação) |
 | Lê sinal RX/TX, temperatura, PPPoE, IP WAN, Wi-Fi, dispositivos, CPU, memória, tempo ligado | Configurar em massa (presets por modelo ou plano) |
 | Guarda **todas** as leituras por 30 dias (sem resumir) e apaga depois | Firmware em lote, com janela de horário e parada automática se algo falhar |
 | Marca CPE **online**, **offline** e **sinal crítico**; **alertas** (sinal, degradação, reinícios, queda em massa, temperatura), guarda de disco e aviso dos alertas ao **NetQuasar** por webhook | Status de OLT/PON consultado pelo próprio ACS (o NetQuasar cruza do lado dele) |
@@ -58,6 +58,7 @@ O projeto completo, com todas as decisões (D1 a D33) e as fases seguintes, est�
 | Sincronizar agora, Ping, Traceroute e Reiniciar; sincronizar uma lista de até 500 CPEs | Ping/Reiniciar em massa |
 | **Muda a CPE quando alguém pede:** Wi-Fi (nome, senha, canal, liga e desliga), login PPPoE e VLAN, firmware e padrão de fábrica | |
 | **Configuração automática** pelo serial: a CPE nova ou resetada recebe o Wi-Fi e o PPPoE sozinha | |
+| **Recuperação** de roteador resetado: ele pede numa rede só para isto, uma pessoa libera e o ACS cria o PPPoE; **bloqueio** por serial | |
 | Por conta própria grava só o **intervalo de informe** e as **credenciais de Connection Request** | |
 | Painel com login, 2FA, perfis, auditoria, Adoção, Modo Campo e **Configurações** (redes, IPs do painel, retenção, backup, NetQuasar) | Restaurar o banco pelo painel (é pela linha de comando) |
 | **Backup**: configuração cifrada na Central NQ (diário e quando ela pede) e banco no S3 (B2, R2, AWS, MinIO) com 30 dias | |
@@ -66,7 +67,7 @@ O projeto completo, com todas as decisões (D1 a D33) e as fases seguintes, est�
 
 O ACS **nunca muda a CPE por conta própria** além do intervalo e das credenciais dele: o resto só acontece quando uma
 pessoa pede ou cadastra na Configuração automática. Tudo isso vale enquanto a CPE tiver o endereço deste ACS gravado;
-se ela perder essa configuração, o servidor não a alcança mais.
+se ela perder essa configuração, só volta pela rede de recuperação ([§5.4.3](#543-recuperação-recuperacao--recoverymanage)).
 
 ---
 
@@ -215,6 +216,36 @@ CPE continua atualizado), abre o alerta e o painel mostra um aviso vermelho no t
 ### 5.4.2 Sem vínculo (`/sem-vinculo`)
 CPEs sem login PPPoE e sem vínculo manual (bridge, IPoE, IP fixo), com serial, modelo, IP, situação, primeira vez
 vista e último informe. Com `cpes.link`, cada linha tem **Vincular** (login ou código do assinante).
+
+### 5.4.3 Recuperação (`/recuperacao`) — `recovery.manage`
+Para o roteador que voltou de fábrica: sem PPPoE, sem o endereço e sem a senha do ACS. O concentrador (BNG) entrega a
+quem está em IP dinâmico um IP de uma faixa isolada, com o endereço do ACS na **opção 43** do DHCP. O roteador chama e:
+
+1. Aparece em **Pedidos** (e um número no menu). **Não recebe nada**, só o aviso para chamar de novo a cada minuto.
+2. Alguém confere o serial da etiqueta com o cliente e clica em **Liberar**: login e senha do PPPoE, Wi-Fi opcional. Se
+   o serial está na Configuração automática, os campos vêm prontos (as senhas não aparecem).
+3. Na chamada seguinte ele recebe a senha do ACS, o Wi-Fi e, por último, o PPPoE com o endereço definitivo do ACS. Se
+   a conexão PPPoE não existe, o ACS a cria e desliga o IP dinâmico.
+4. Fica **Recuperado** quando volta pela rede normal conectado com o login novo.
+
+| Aba | Tem |
+|---|---|
+| **Pedidos** | Situação de cada um, por que falhou e o aviso de **mesmo serial em dois IPs** (pode ser imitação). Menu ⋮: cancelar a liberação, copiar, bloquear |
+| **Bloqueados** | Motivo, quem bloqueou, tentativas e a última; **Desbloquear** |
+| **Rede** | A faixa (vazio = desligada; só `settings.manage` muda) e o texto pronto da opção 43, normal e em hexadecimal |
+
+**Regras da faixa de recuperação** (quem está nela, mesmo que mande a senha certa do ACS):
+- Só fala TR-069. Painel, API, saúde, firmware e qualquer outro pedido: a conexão é derrubada sem resposta.
+- A liberação vale 30 minutos, para **um serial em um IP**, e é conferida de novo antes de cada gravação.
+- Limites por IP: 90 pedidos por minuto e 3 seriais novos por hora; 500 pedidos novos por hora no total.
+- Não vira CPE, não entra na fila e não dispara a Configuração automática sozinha.
+- Se o banco não responder, ninguém recebe nada.
+
+**Bloqueio por serial:** vale em qualquer rede, mesmo com a senha certa, e corta até uma sessão em andamento (em até
+2 s). Cancela o que esperava, apaga as senhas guardadas para isso e impede novas ações. Também está no menu ⋮ da CPE.
+**Limites do bloqueio:** ele fecha o ACS, não o IP nem a internet do aparelho (isso é no BNG), e o serial é o que o
+aparelho diz ser: um equipamento adulterado pode dizer outro. Por isso a faixa precisa ser isolada na rede, liberando
+só a porta CWMP deste servidor, e toda liberação passa por uma pessoa.
 
 ### 5.5 Detalhes da CPE (`/cpes/<id>`)
 Título com fabricante, modelo, serial e situação, **Sincronizar agora** e o menu **⋮** conforme o perfil: **Ping**,
@@ -396,6 +427,7 @@ Detalhes:
 - **Quem pode falar:** só IPs das redes de CPE (`QACS_CPE_NETWORKS`, padrão `100.64.0.0/10`, `10.0.0.0/8`,
   `172.16.0.0/12`, `192.168.0.0/16`) e o próprio servidor. Os outros recebem `403` (e um registro no log, no máximo
   um a cada 10 min por IP).
+- **Rede de recuperação:** entra sem senha, com as regras da [§5.4.3](#543-recuperação-recuperacao--recoverymanage). **Serial bloqueado:** conexão derrubada.
 - **Autenticação:** Digest MD5 com `qop=auth` (e o formato antigo RFC 2069). Basic só se ligado na Adoção. Antes do
   assistente (sem credenciais) o ACS aceita sem autenticação.
 - **Sessão:** guardada no Redis por 2 minutos sem mensagem. CPE que não guarda cookie é reconhecida pelo IP (cada
@@ -497,7 +529,9 @@ Por segurança, o Connection Request só é feito para endereços dentro das red
 - Antes de gravar, o ACS lê da CPE os caminhos e os tipos que **ela** usa, e só grava o que está diferente.
 - **PPPoE errado deixa o cliente sem internet e a CPE fora do alcance**: a correção é no local. O ACS avisa antes, e
   não mexe quando há mais de um PPPoE igual ou quando a CPE não mostra a VLAN pedida.
-- **Padrão de fábrica** apaga também o endereço do ACS. A CPE só volta se a rede o entregar (DHCP) ou alguém o gravar.
+- **Padrão de fábrica** apaga também o endereço do ACS. A CPE só volta pela rede de recuperação ou se alguém o gravar.
+- **Na recuperação** o ACS pode criar a conexão (`AddObject`). Se a CPE recusar, ele tenta uma gravação mais simples; se
+  ainda recusar, apaga o que criou e explica na tela. Com mais de uma conexão em IP dinâmico, não mexe.
 - As senhas ficam cifradas só até a ação terminar. Não aparecem no painel, na auditoria nem nos registros.
 - O arquivo de firmware sai pela mesma porta CWMP, num endereço que só vale para aquela ação e enquanto ela roda.
 - A recusa da CPE aparece traduzida, com o código TR-069 original e o parâmetro recusado.
@@ -590,6 +624,7 @@ homologados **com CPEs reais na bancada**: os caminhos de fabricante não foram 
 | `cpes.factory_reset` | Voltar ao padrão de fábrica | ✔ | ✔ | | | |
 | `firmware.manage` | Enviar firmware e atualizar CPEs | ✔ | ✔ | | | |
 | `ztp.manage` | Configuração automática | ✔ | ✔ | | | |
+| `recovery.manage` | Liberar e bloquear roteadores na Recuperação | ✔ | ✔ | ✔ | | |
 | `drivers.manage` | Importar, exportar e apagar drivers | ✔ | ✔ | | | |
 | `alerts.manage` | Reconhecer alertas e editar as regras | ✔ | ✔ | | | |
 | `field.use` | Modo Campo | ✔ | ✔ | ✔ | ✔ | |
@@ -611,6 +646,7 @@ Senhas com bcrypt (custo 12, 8 a 72 caracteres). Sessão em cookie `qacs_session
 ### 12.3 Proteções
 - Todo pedido que altera algo precisa do cabeçalho `X-QACS: 1` (a interface manda; um site de fora não consegue).
 - Cabeçalhos de segurança: `Content-Security-Policy` sem script de fora, `X-Frame-Options: DENY`, `nosniff`.
+- A rede de recuperação não abre o painel nem a API, e serial bloqueado não passa da porta CWMP (§5.4.3).
 - A interface escapa todo texto vindo da CPE ou do banco antes de mostrar.
 - Atrás do Caddy (domínio HTTPS), o IP real vem do `X-Forwarded-For` só se o pedido veio de `QACS_TRUSTED_PROXIES`.
 - **Esqueci a senha do administrador:** no servidor, `quasaracs reset-password email@dominio` gera uma senha nova
@@ -714,6 +750,8 @@ só com domínio (perfil `https`). Logs limitados a 10 MB × 3 por container. To
 | `cpe_hosts` | Dispositivos conectados (some depois de 30 dias sem ser visto) |
 | `cpe_tasks` | Ações pedidas (30 dias); a senha vai cifrada em `secret_enc` e é apagada no fim |
 | `provisions` | Configuração automática por serial (cifrada). Vai no backup do banco, não no de configuração da Central |
+| `recovery_requests` | Pedidos da rede de recuperação e liberações (somem 7 dias depois da última chamada) |
+| `cpe_blocks` | Seriais bloqueados, com motivo e tentativas. Vão também no backup de configuração |
 | `firmwares`, `firmware_chunks` | Arquivos de firmware em pedaços de 1 MB (`firmware_chunks` fica fora do backup) |
 | `cpe_metrics` | Histórico completo, **uma partição por dia** (30 dias) |
 | `alert_rules`, `alerts` | Regras editáveis e ocorrências dos alertas (fechados: 30 dias); `nq_*` = entrega ao NetQuasar |
@@ -1072,6 +1110,8 @@ go run ./cmd/qacs-sim -url http://127.0.0.1:7547/ -user acs -pass SENHA -n 20000
 go run ./cmd/qacs-sim -url … -n 20000 -mode steady -interval 300 -duration 5m
 # uma CPE só, que guarda o que gravam nela, atende a chamada e baixa firmware: para usar o painel sem um aparelho
 go run ./cmd/qacs-sim -url http://127.0.0.1:7547/ -user acs -pass SENHA -mode live -interval 20
+# um roteador resetado, sem senha, na rede de recuperação (ligue antes 127.0.9.0/24 em Recuperação → Rede)
+go run ./cmd/qacs-sim -url http://127.0.0.1:7547/ -mode reset -from 127.0.9.10 -interval 5
 # 30 dias de histórico sintético e tempo das consultas (cria CPEs SEED… se faltarem — nunca em produção)
 go run ./cmd/qacs-seedhist -db "$QACS_DATABASE_URL" -n 50000 -days 30 -interval 900
 ```
@@ -1084,7 +1124,7 @@ go run ./cmd/qacs-seedhist -db "$QACS_DATABASE_URL" -n 50000 -days 30 -interval 
 
 ## 20. Mapa de rotas (interface e API)
 
-**Interface:** `/` Painel · `/cpes` · `/cpes/<id>?tab=geral|historico|hosts|acoes|eventos` · `/alertas` · `/sem-vinculo` · `/adocao` ·
+**Interface:** `/` Painel · `/cpes` · `/cpes/<id>?tab=geral|historico|hosts|acoes|eventos` · `/alertas` · `/sem-vinculo` · `/recuperacao?tab=pedidos|bloqueados|rede` · `/adocao` ·
 `/automatica` · `/firmware` · `/drivers` · `/configuracoes?tab=rede|retencao|backup|netquasar|atualizacao` · `/usuarios` · `/auditoria` · `/sistema` · `/conta` · `/campo` ·
 `/abrir?pppoe=|serial=|mac=` (link vindo do NetQuasar).
 
@@ -1127,6 +1167,10 @@ para cadastrar em qualquer monitor: `http://<ip>:8090/api/health`.
 | `GET /alerts?status=open\|closed&type=&cpe=&page=` · `GET /alerts/summary` | `cpes.view` | Alertas · contagem e guarda de disco |
 | `POST /alerts/{id}/ack` | `alerts.manage` | Reconhecer |
 | `GET /alert-rules` · `PUT /alert-rules/{type}` `{enabled, threshold, window_min}` | `cpes.view` · `alerts.manage` | Regras |
+| `GET /recovery` · `GET /recovery/pending` | `recovery.manage` | Pedidos, bloqueados e rede · quantos esperam |
+| `POST /recovery/{id}/release` `{ip, pppoe_username, pppoe_password, vlan, ssid, wifi_password, ssid5, keep}` · `POST /recovery/{id}/cancel` | `recovery.manage` | Liberar (409 se o IP mudou) · cancelar |
+| `POST /blocks` `{serial, reason}` · `DELETE /blocks/{serial}` | `recovery.manage` | Bloquear e desbloquear |
+| `PUT /recovery/network` `{network}` | `settings.manage` | Faixa da rede de recuperação |
 | `GET /drivers` | `cpes.view` | Lista de drivers |
 | `GET /drivers/{slug}/export` · `POST /drivers` · `DELETE /drivers/{slug}` | `drivers.manage` | Exportar, importar, apagar |
 | `GET` / `PUT /settings/acs` | `settings.manage` | Adoção e configurações |
@@ -1162,6 +1206,8 @@ Respostas de erro: `{"error": "<código>", "message": "<texto para mostrar>"}`. 
 | PPPoE novo "Venceu" | Login, senha ou VLAN errados, ou o login ainda preso no concentrador | Conferir no concentrador; se a CPE seguir offline, corrigir no local |
 | Firmware: "não alcançou o servidor do arquivo" | A CPE não chega à porta CWMP pelo endereço que usa para informar | Conferir firewall e o endereço em Adoção |
 | Configuração automática não aplicou | Serial diferente do que a CPE informa, ou ela não chegou ao ACS | Comparar com o serial na tela CPEs; usar **Aplicar agora** |
+| Roteador resetado não aparece em Recuperação | Não pegou IP da faixa, o modelo ignora a opção 43, ou o caminho até a porta CWMP está fechado | Ver o IP entregue no BNG; gravar a URL do ACS à mão num aparelho de teste para separar rede de opção 43 |
+| Recuperação: "recebeu o login, mas continua na rede de recuperação" | O aparelho aceitou e não aplicou, ou não autenticou | Conferir login e senha no BNG e liberar de novo; se repetir, configurar no local |
 | CPE fica "offline" mas funciona | Intervalo da CPE maior que o esperado e ela recusou a gravação | Ver *Intervalo de informe* na aba Geral (marcado "a CPE recusou") |
 | Painel mostra **Acesso suspenso** | Licença bloqueada na Central ou sem contato há mais de 72 h | Sistema → Licença; testar acesso à Central; as CPEs seguem funcionando |
 | Fila crescendo no Painel | Worker parado ou banco lento | `quasaracs logs worker`; disco livre; aumentar `QACS_WORKERS` |
@@ -1207,6 +1253,10 @@ pela Central publicada, e com uma CPE real.**
 **Gestão das CPEs (30/12/2026):** Wi-Fi, PPPoE e VLAN, firmware, padrão de fábrica e configuração automática (§9.1, §5.6.1,
 §5.6.2). Testado com uma CPE simulada que guarda o que gravam nela (`internal/vcpe`), de ponta a ponta e pelo navegador.
 **Falta testar numa CPE real**: cada fabricante pode recusar parte das gravações.
+
+**Recuperação e bloqueio (30/12/2026):** §5.4.3. Testado com roteador TR-181 simulado (imitação de serial, bloqueio no
+meio da sessão, recusa da CPE, volta completa) e pelo navegador; em TR-098 só o plano de gravação foi testado. **Falta
+testar com roteador real**: nem todo modelo aceita a opção 43 ou deixa criar o PPPoE por TR-069.
 
 Próximos passos (roteiro §21):
 1. Testar a gestão na MR30G, começando pelo Wi-Fi; repetir o teste de carga na VM (Linux) com 50.000 CPEs.

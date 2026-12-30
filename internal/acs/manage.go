@@ -129,12 +129,17 @@ func (s *Server) planWrite(ctx context.Context, se *session, cur *step) {
 		}
 	case "pppoe":
 		var t store.PPPoETask
-		if err = s.St.Open(enc, &t); err == nil {
+		if err = s.St.Open(enc, &t); err == nil && se.Recovery != 0 {
+			if err = s.planRecovery(ctx, se, cur, params, t); err != nil {
+				fail(err)
+			}
+			return
+		}
+		if err == nil {
 			st.Values, err = drivers.PPPoEWrite(params, t.PPPoEChange, t.Auto)
 		}
-		// marca antes de mandar: a CPE pode cair assim que aplica, sem responder
 		if err == nil && len(st.Values) > 0 {
-			err = s.St.WaitTask(ctx, cur.TaskID, pppoeWait, waiting{Message: "A CPE recebeu o login novo. Esperando ela voltar.", Username: t.Username, SentAt: time.Now()})
+			err = s.waitLogin(ctx, cur.TaskID, t.Username)
 		}
 	}
 	if err != nil {

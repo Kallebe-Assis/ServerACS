@@ -528,6 +528,7 @@ func (w *W) Daily(ctx context.Context) {
 		fmt.Sprintf(`DELETE FROM cpe_tasks WHERE created_at < now() - interval '%d days'`, ev),
 		fmt.Sprintf(`DELETE FROM alerts WHERE status = 'closed' AND closed_at < now() - interval '%d days'`, ev),
 		`DELETE FROM sessions WHERE expires_at < now()`,
+		`DELETE FROM recovery_requests WHERE last_seen_at < now() - interval '7 days'`,
 	}
 	for _, q := range steps {
 		if _, err := conn.Exec(ctx, q); err != nil {
