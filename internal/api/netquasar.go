@@ -162,6 +162,7 @@ func (s *Server) nqCPE(w http.ResponseWriter, r *http.Request) {
 			items = append(items, c)
 		}
 	}
+	must(rows.Err())
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
@@ -252,5 +253,6 @@ func (s *Server) cpeLookup(w http.ResponseWriter, r *http.Request) {
 			items = append(items, c)
 		}
 	}
+	must(rows.Err())
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }

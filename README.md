@@ -3,7 +3,8 @@
 **Servidor ACS TR-069 (CWMP) para provedores de internet.** O QuasarACS conversa com as ONTs, ONUs e roteadores
 Wi-Fi dos assinantes pelo protocolo TR-069. Ele recebe os informes periódicos de cada CPE, lê o sinal óptico, o
 PPPoE, o Wi-Fi, os dispositivos conectados e a CPU e memória, guarda tudo por 30 dias e deixa o suporte agir na
-hora: sincronizar, ping, traceroute e reiniciar.
+hora: sincronizar, ping, traceroute, reiniciar, mudar o Wi-Fi, trocar o login PPPoE, atualizar o firmware e
+configurar sozinho um equipamento novo.
 
 > **Em uma frase:** o técnico aponta a CPE para o ACS uma vez, e daí em diante o provedor vê o sinal e a saúde
 > dessa CPE no painel, com histórico, sem precisar entrar nela nem ligar para o cliente.
@@ -49,20 +50,23 @@ O projeto completo, com todas as decisões (D1 a D33) e as fases seguintes, est�
 
 | Faz na versão 0.3 | Fica para depois |
 |---|---|
-| Recebe os informes TR-069 de qualquer CPE TR-098 ou TR-181 | Configurar Wi-Fi, PPPoE ou VLAN pelo painel (fase 2) |
-| Lê sinal RX/TX, temperatura, PPPoE, IP WAN, Wi-Fi, dispositivos, CPU, memória, tempo ligado | Provisionamento automático (ZTP) e presets (fase 2) |
-| Guarda **todas** as leituras por 30 dias (sem resumir) e apaga depois | Atualização de firmware (OTA) (fase 2) |
+| Recebe os informes TR-069 de qualquer CPE TR-098 ou TR-181 | Criar conexões que a CPE não tem (ex.: um PPPoE do zero) |
+| Lê sinal RX/TX, temperatura, PPPoE, IP WAN, Wi-Fi, dispositivos, CPU, memória, tempo ligado | Configurar em massa (presets por modelo ou plano) |
+| Guarda **todas** as leituras por 30 dias (sem resumir) e apaga depois | Firmware em lote, com janela de horário e parada automática se algo falhar |
 | Marca CPE **online**, **offline** e **sinal crítico**; **alertas** (sinal, degradação, reinícios, queda em massa, temperatura), guarda de disco e aviso dos alertas ao **NetQuasar** por webhook | Status de OLT/PON consultado pelo próprio ACS (o NetQuasar cruza do lado dele) |
 | Vincula a CPE ao assinante pelo **login PPPoE** lido dela | Busca do assinante no ERP (HubSoft, IXC) |
 | Sincronizar agora, Ping, Traceroute e Reiniciar; sincronizar uma lista de até 500 CPEs | Ping/Reiniciar em massa |
-| Grava só duas coisas na CPE: o **intervalo de informe** e as **credenciais de Connection Request** | Qualquer outra escrita na CPE |
+| **Muda a CPE quando alguém pede:** Wi-Fi (nome, senha, canal, liga e desliga), login PPPoE e VLAN, firmware e padrão de fábrica | |
+| **Configuração automática** pelo serial: a CPE nova ou resetada recebe o Wi-Fi e o PPPoE sozinha | |
+| Por conta própria grava só o **intervalo de informe** e as **credenciais de Connection Request** | |
 | Painel com login, 2FA, perfis, auditoria, Adoção, Modo Campo e **Configurações** (redes, IPs do painel, retenção, backup, NetQuasar) | Restaurar o banco pelo painel (é pela linha de comando) |
 | **Backup**: configuração cifrada na Central NQ (diário e quando ela pede) e banco no S3 (B2, R2, AWS, MinIO) com 30 dias | |
 | **Atualiza pelo próprio painel**, consultando o GitHub (com ou sem token), ou pela Central; volta sozinho se a versão nova não subir | |
 | Licença pela Central NQ, com as métricas do ACS no check-in | Drivers de cada marca (feitos na bancada, com CPE real) |
 
-Escolha consciente do roteiro: **na v1 o ACS é para coletar métricas, não para gerenciar as CPEs.** Por isso ele
-quase não escreve nada nelas.
+O ACS **nunca muda a CPE por conta própria** além do intervalo e das credenciais dele: o resto só acontece quando uma
+pessoa pede ou cadastra na Configuração automática. Tudo isso vale enquanto a CPE tiver o endereço deste ACS gravado;
+se ela perder essa configuração, o servidor não a alcança mais.
 
 ---
 
@@ -136,6 +140,7 @@ chama as CPEs (Connection Request) quando alguém pede uma ação.
 - **Coração** na lista e na tela da CPE marca favoritas (de cada usuário; filtro *Favoritas*).
 - **Aviso no topo, para todos os logados:** enquanto o servidor atualiza, as alterações ficam pausadas e só a leitura
   continua. "Sem conexão" só aparece quando o servidor realmente não responde.
+- Telas de entrada: órbitas lentas no fundo, e a logo se inclina ao passar o mouse.
 - Quem pede menos movimento no sistema operacional não vê animações.
 - **Situação da CPE**: ponto e texto, verde *Online*, cinza *Offline*, vermelho *Sinal crítico*. CPE atendida por
   driver genérico mostra a etiqueta *genérico*.
@@ -171,7 +176,7 @@ Lista paginada (50 por página, mais recentes primeiro). Colunas: situação, se
 assinante, sinal RX, IP do último informe, último informe.
 
 - **Busca** (com pausa de 0,3 s): serial, login PPPoE, MAC WAN, IP do informe, IP WAN, fabricante,
-  modelo ou nome do assinante.
+  modelo ou nome do assinante. Várias palavras se somam ("mercusys mr30g"); o MAC vale com ou sem separador.
 - **Filtro**: Todas, Online, Sinal crítico, Offline, Sem vínculo, Driver genérico.
 - **Ordenar**: clicar no título da coluna (cresce, decresce, volta ao padrão).
 - Busca, filtro, ordem e página ficam no endereço: dá para salvar o link, e **← CPEs** volta para a mesma lista.
@@ -214,7 +219,8 @@ vista e último informe. Com `cpes.link`, cada linha tem **Vincular** (login ou 
 ### 5.5 Detalhes da CPE (`/cpes/<id>`)
 Título com fabricante, modelo, serial e situação, **Sincronizar agora** e o menu **⋮** conforme o perfil: **Ping**,
 **Traceroute** (pedem o destino; padrão `8.8.8.8`), **Copiar serial**, **Vincular a um assinante**, **Voltar ao vínculo
-automático**, **Reiniciar** (segurar: o cliente fica sem internet de 1 a 3 minutos) e **Apagar do painel** (segurar:
+automático**, **Mudar o Wi-Fi**, **Trocar o login PPPoE**, **Atualizar o firmware**, **Voltar ao padrão de fábrica** (ver
+[§9.1](#91-mudar-a-configuração-da-cpe)), **Reiniciar** (segurar: o cliente fica sem internet de 1 a 3 minutos) e **Apagar do painel** (segurar:
 apaga também o histórico; se ela continuar configurada para este ACS, volta como nova no próximo informe).
 
 Depois de pedir uma ação, uma faixa no topo **acompanha até o fim** e mostra o resultado ("4 de 4 respostas · média
@@ -258,6 +264,20 @@ Aba **Ajustes**: URL mostrada aos técnicos, **intervalo de informe** (60 a 86.4
 crítico** e **sinal de atenção** em dBm, **aceitar Basic** (só CPE antiga sem Digest) e **gravar credenciais de
 Connection Request**. **Gerar nova senha** (segurar) troca a senha do ACS (as CPEs já configuradas precisam da nova).
 Mudar o intervalo faz cada CPE receber o valor novo na próxima sessão.
+
+### 5.6.1 Configuração automática (`/automatica`) — `ztp.manage`
+Cadastro pelo **serial** (como a CPE o informa; na Mercusys é o MAC sem os dois-pontos): nome e senha do Wi-Fi, nome
+diferente na 5 GHz (opcional), login, senha e VLAN do PPPoE. Wi-Fi ou PPPoE podem ficar em branco. A lista mostra a
+situação de cada um. No menu **⋮**: editar, **Aplicar agora** (segurar) e apagar.
+
+Quando a CPE chega pela primeira vez, ou volta de fábrica (`0 BOOTSTRAP`), o ACS cria as ações de Wi-Fi e depois de
+PPPoE, que rodam na sessão seguinte (até um intervalo de informe). O que já estiver igual não é gravado de novo. Se
+alguém mudar o Wi-Fi ou o PPPoE pelo painel, o cadastro acompanha. As senhas ficam cifradas e não voltam para a tela.
+
+### 5.6.2 Firmware (`/firmware`) — `firmware.manage`
+Envio do arquivo do fabricante (até 256 MB) para um **fabricante, modelo e versão de hardware** que já existam no
+painel. A atualização é pedida na tela de cada CPE, uma por vez, e só oferece arquivos do mesmo modelo e hardware.
+Os arquivos ficam no banco, mas **fora dos backups**: depois de restaurar, aparecem como "arquivo ausente".
 
 ### 5.7 Drivers (`/drivers`)
 Lista os drivers: nome e slug, situação (homologado, comunidade, genérico), modelo de dados, padrões de fabricante e
@@ -427,7 +447,8 @@ cada marca dizem a unidade exata e não dependem dessa adivinhação.
 
 ## 8. O que o ACS grava nas CPEs
 
-Só duas coisas, e só quando faltam ou estão diferentes:
+**Por conta própria, só duas coisas**, e só quando faltam ou estão diferentes (o que uma pessoa pede está na
+[§9.1](#91-mudar-a-configuração-da-cpe)):
 
 **1. Intervalo de informe** (`PeriodicInformInterval` + `PeriodicInformEnable=true`). O valor vem da Adoção (padrão
 pela faixa: 300 s até 2.000 CPEs, 600 s até 10.000, 900 s acima) com uma variação fixa de **±7% por CPE**
@@ -463,6 +484,24 @@ Como uma ação chega à CPE:
 5. Tarefa que não terminou em 30 minutos vira **Venceu** (`cpe_did_not_connect` ou `no_result`).
 
 Por segurança, o Connection Request só é feito para endereços dentro das redes de CPE.
+
+### 9.1 Mudar a configuração da CPE
+
+| Ação | Permissão | O que a CPE recebe | Quando termina |
+|---|---|---|---|
+| **Mudar o Wi-Fi** | `cpes.wifi.write` | `SetParameterValues` só com o que mudou: nome, senha, canal (ou automático), ligada | Quando a CPE confirma; uma coleta em seguida mostra o resultado |
+| **Trocar o login PPPoE** | `cpes.pppoe.write` | Login, senha e, se informada, a VLAN | Quando ela **volta conectada com o login novo** (não basta aceitar) |
+| **Atualizar o firmware** | `firmware.manage` | `Download` com o endereço do arquivo neste servidor | Quando ela avisa o fim (`TransferComplete`) ou volta com outra versão |
+| **Voltar ao padrão de fábrica** | `cpes.factory_reset` | `FactoryReset` | Quando ela aceita |
+
+- Antes de gravar, o ACS lê da CPE os caminhos e os tipos que **ela** usa, e só grava o que está diferente.
+- **PPPoE errado deixa o cliente sem internet e a CPE fora do alcance**: a correção é no local. O ACS avisa antes, e
+  não mexe quando há mais de um PPPoE igual ou quando a CPE não mostra a VLAN pedida.
+- **Padrão de fábrica** apaga também o endereço do ACS. A CPE só volta se a rede o entregar (DHCP) ou alguém o gravar.
+- As senhas ficam cifradas só até a ação terminar. Não aparecem no painel, na auditoria nem nos registros.
+- O arquivo de firmware sai pela mesma porta CWMP, num endereço que só vale para aquela ação e enquanto ela roda.
+- A recusa da CPE aparece traduzida, com o código TR-069 original e o parâmetro recusado.
+- PPPoE sem retorno vence em 30 minutos; firmware, em 60; as ações da configuração automática esperam 24 horas.
 
 ---
 
@@ -546,6 +585,11 @@ homologados **com CPEs reais na bancada**: os caminhos de fabricante não foram 
 | `cpes.secrets.view` | (reservada: ver segredos da CPE) | ✔ | ✔ | | | |
 | `cpes.tree` | Valores padronizados da última coleta (API) | ✔ | ✔ | | | |
 | `cpes.delete` | Apagar CPE e seu histórico | ✔ | ✔ | | | |
+| `cpes.wifi.write` | Mudar o Wi-Fi | ✔ | ✔ | ✔ | | |
+| `cpes.pppoe.write` | Trocar o login PPPoE e a VLAN | ✔ | ✔ | | | |
+| `cpes.factory_reset` | Voltar ao padrão de fábrica | ✔ | ✔ | | | |
+| `firmware.manage` | Enviar firmware e atualizar CPEs | ✔ | ✔ | | | |
+| `ztp.manage` | Configuração automática | ✔ | ✔ | | | |
 | `drivers.manage` | Importar, exportar e apagar drivers | ✔ | ✔ | | | |
 | `alerts.manage` | Reconhecer alertas e editar as regras | ✔ | ✔ | | | |
 | `field.use` | Modo Campo | ✔ | ✔ | ✔ | ✔ | |
@@ -581,6 +625,8 @@ configurações do ACS (sem a senha), pedidos de atualização, troca do token d
 | Situação | O que o usuário vê |
 |---|---|
 | Servidor não responde | Faixa no topo na segunda falha seguida; volta sozinha. Pedido que passa de 90 s é interrompido com aviso |
+| Banco de dados travado (não responde nem recusa) | Todo pedido desiste em 20 s e explica; não fica carregando para sempre |
+| Redis fora | O Painel abre em 2 s, sem os números da fila; a tela Sistema mostra quem parou |
 | Banco de dados parado | "O banco de dados não respondeu" (503), nunca a tela de login nem a de configuração inicial. Ao abrir, o painel tenta de novo a cada 10 s |
 | Uma gravação falhou | "O banco de dados não confirmou a alteração" (`not_saved`), nunca um "Salvo" falso (`internal/api/errors.go`: `must`, `mustExec`) |
 | Defeito no servidor | Mensagem clara (`internal`); o detalhe técnico vai só para o log |
@@ -666,7 +712,9 @@ só com domínio (perfil `https`). Logs limitados a 10 MB × 3 por container. To
 | `cpes` | Estado atual de cada CPE (único por OUI + serial) |
 | `cpe_events` | Eventos (30 dias) |
 | `cpe_hosts` | Dispositivos conectados (some depois de 30 dias sem ser visto) |
-| `cpe_tasks` | Ações pedidas (30 dias) |
+| `cpe_tasks` | Ações pedidas (30 dias); a senha vai cifrada em `secret_enc` e é apagada no fim |
+| `provisions` | Configuração automática por serial (cifrada). Vai no backup do banco, não no de configuração da Central |
+| `firmwares`, `firmware_chunks` | Arquivos de firmware em pedaços de 1 MB (`firmware_chunks` fica fora do backup) |
 | `cpe_metrics` | Histórico completo, **uma partição por dia** (30 dias) |
 | `alert_rules`, `alerts` | Regras editáveis e ocorrências dos alertas (fechados: 30 dias); `nq_*` = entrega ao NetQuasar |
 
@@ -1022,6 +1070,8 @@ Os testes de ponta a ponta (`internal/acs/integration_test.go`) **apagam o esque
 # CPEs simuladas (Digest, cookie, coleta completa, 3 hosts, 3% com sinal crítico)
 go run ./cmd/qacs-sim -url http://127.0.0.1:7547/ -user acs -pass SENHA -n 20000 -c 150 -mode storm
 go run ./cmd/qacs-sim -url … -n 20000 -mode steady -interval 300 -duration 5m
+# uma CPE só, que guarda o que gravam nela, atende a chamada e baixa firmware: para usar o painel sem um aparelho
+go run ./cmd/qacs-sim -url http://127.0.0.1:7547/ -user acs -pass SENHA -mode live -interval 20
 # 30 dias de histórico sintético e tempo das consultas (cria CPEs SEED… se faltarem — nunca em produção)
 go run ./cmd/qacs-seedhist -db "$QACS_DATABASE_URL" -n 50000 -days 30 -interval 900
 ```
@@ -1035,10 +1085,10 @@ go run ./cmd/qacs-seedhist -db "$QACS_DATABASE_URL" -n 50000 -days 30 -interval 
 ## 20. Mapa de rotas (interface e API)
 
 **Interface:** `/` Painel · `/cpes` · `/cpes/<id>?tab=geral|historico|hosts|acoes|eventos` · `/alertas` · `/sem-vinculo` · `/adocao` ·
-`/drivers` · `/configuracoes?tab=rede|retencao|backup|netquasar|atualizacao` · `/usuarios` · `/auditoria` · `/sistema` · `/conta` · `/campo` ·
+`/automatica` · `/firmware` · `/drivers` · `/configuracoes?tab=rede|retencao|backup|netquasar|atualizacao` · `/usuarios` · `/auditoria` · `/sistema` · `/conta` · `/campo` ·
 `/abrir?pppoe=|serial=|mac=` (link vindo do NetQuasar).
 
-**Porta CWMP:** `POST /` (qualquer caminho) para as CPEs · `GET /health` só do próprio servidor.
+**Porta CWMP:** `POST /` (qualquer caminho) para as CPEs · `GET /firmware/{ação}/{chave}/{arquivo}` só durante a atualização · `GET /health` só do próprio servidor.
 
 **Saúde:** `GET` ou `HEAD` em **`/api/health`** (sem login, liberada mesmo com restrição de IP ou licença bloqueada):
 `200` com `{"status":"ok","version","commit","db","redis","updating"}` ou `503` se o banco ou o Redis falharem. É a URL
@@ -1065,7 +1115,9 @@ para cadastrar em qualquer monitor: `http://<ip>:8090/api/health`.
 | `GET /cpes/lookup?pppoe=|serial=|mac=` | `cpes.view` | Acha a CPE (link `/abrir`) |
 | `GET /cpes/{id}` · `/metrics?hours=` · `/events` · `/hosts` · `/tasks` | `cpes.view` | Detalhes e abas |
 | `GET /cpes/{id}/params` | `cpes.tree` | Valores padronizados da última coleta |
-| `POST /cpes/{id}/tasks` `{type, host}` | pela ação | `sync`, `ping`, `traceroute`, `reboot` |
+| `POST /cpes/{id}/tasks` `{type, host, networks, pppoe, firmware_id}` | pela ação | `sync`, `ping`, `traceroute`, `reboot`, `wifi`, `pppoe`, `firmware`, `factory_reset` |
+| `GET /provisions?q=` · `POST /provisions` · `PUT` / `DELETE /provisions/{id}` · `POST /provisions/{id}/apply` | `ztp.manage` | Configuração automática |
+| `GET /firmwares` · `GET /firmwares/models` · `POST /firmwares?name=&version=&cpe=` (corpo = arquivo) · `DELETE /firmwares/{id}` | `firmware.manage` | Firmware |
 | `POST /cpes/bulk-sync` `{q, status}` | `cpes.sync` | Sincronizar a lista (até 500; `too_many` acima disso) |
 | `PUT` / `DELETE /cpes/{id}/favorite` | `cpes.view` | Favorita do usuário logado |
 | `PUT /cpes/{id}/link` `{login,name,code}` ou `{auto:true}` | `cpes.link` | Vínculo manual |
@@ -1106,6 +1158,10 @@ Respostas de erro: `{"error": "<código>", "message": "<texto para mostrar>"}`. 
 | Sinal com valor estranho (ex. −50 dBm) | Unidade adivinhada errada pelo `auto_dbm` | Driver da família com a conversão exata (`dbm_div10`, `uw01_to_dbm`…) |
 | Ações sempre "no próximo informe" | Sem credenciais de Connection Request, CPE recusou gravar, ou a VM não tem rota para a CPE | Ver *Connection Request* na aba Geral; conferir a rota para `100.64.0.0/10` |
 | Tarefa "Venceu" | A CPE não se conectou em 30 minutos | Ver se está online; o intervalo de informe pode estar alto |
+| Wi-Fi ou PPPoE: "a CPE não deixa gravar este parâmetro" | O fabricante bloqueia a escrita por TR-069 naquele firmware | Ver o parâmetro citado na aba Ações; testar outro firmware ou configurar no local |
+| PPPoE novo "Venceu" | Login, senha ou VLAN errados, ou o login ainda preso no concentrador | Conferir no concentrador; se a CPE seguir offline, corrigir no local |
+| Firmware: "não alcançou o servidor do arquivo" | A CPE não chega à porta CWMP pelo endereço que usa para informar | Conferir firewall e o endereço em Adoção |
+| Configuração automática não aplicou | Serial diferente do que a CPE informa, ou ela não chegou ao ACS | Comparar com o serial na tela CPEs; usar **Aplicar agora** |
 | CPE fica "offline" mas funciona | Intervalo da CPE maior que o esperado e ela recusou a gravação | Ver *Intervalo de informe* na aba Geral (marcado "a CPE recusou") |
 | Painel mostra **Acesso suspenso** | Licença bloqueada na Central ou sem contato há mais de 72 h | Sistema → Licença; testar acesso à Central; as CPEs seguem funcionando |
 | Fila crescendo no Painel | Worker parado ou banco lento | `quasaracs logs worker`; disco livre; aumentar `QACS_WORKERS` |
@@ -1146,9 +1202,14 @@ pelo painel), volta automática de uma versão defeituosa, desinstalar, restaura
 num Debian 12 com systemd simulado em container, usando o lançador real da Central. **Falta repetir numa VM de verdade,
 pela Central publicada, e com uma CPE real.**
 
+**Primeira CPE real (dezembro de 2026):** Mercusys MR30G (TR-181) em produção, com coleta e Connection Request funcionando.
+
+**Gestão das CPEs (30/12/2026):** Wi-Fi, PPPoE e VLAN, firmware, padrão de fábrica e configuração automática (§9.1, §5.6.1,
+§5.6.2). Testado com uma CPE simulada que guarda o que gravam nela (`internal/vcpe`), de ponta a ponta e pelo navegador.
+**Falta testar numa CPE real**: cada fabricante pode recusar parte das gravações.
+
 Próximos passos (roteiro §21):
-1. Primeira instalação pela Central numa VM de teste e primeira CPE real; repetir o teste de carga na VM (Linux)
-   com 50.000 CPEs.
+1. Testar a gestão na MR30G, começando pelo Wi-Fi; repetir o teste de carga na VM (Linux) com 50.000 CPEs.
 2. Drivers das famílias mais comuns, homologados na bancada; "Sugerir driver" a partir de uma CPE desconhecida.
 3. Alerta de PPPoE instável (precisa de notificação de mudança de valor, depois da bancada).
 4. No NetQuasar: receber o webhook `acs.alert.*`, enviar os nomes dos assinantes (`PUT …/subscribers`), cruzar a

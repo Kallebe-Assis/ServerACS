@@ -31,7 +31,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	out := s.Metrics(ctx)
 	var sem, informed24 int64
-	_ = s.St.DB.QueryRow(ctx, `SELECT count(*) FILTER (WHERE subscriber_id IS NULL), count(*) FILTER (WHERE last_inform_at > now() - interval '24 hours') FROM cpes`).Scan(&sem, &informed24)
+	must(s.St.DB.QueryRow(ctx, `SELECT count(*) FILTER (WHERE subscriber_id IS NULL), count(*) FILTER (WHERE last_inform_at > now() - interval '24 hours') FROM cpes`).Scan(&sem, &informed24))
 	out["cpes_unlinked"], out["cpes_informed_24h"] = sem, informed24
 	rows, err := s.St.DB.Query(ctx, `SELECT max(manufacturer), count(*) FROM cpes GROUP BY lower(trim(manufacturer)) ORDER BY 2 DESC LIMIT 10`)
 	if err == nil {
@@ -44,6 +44,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		rows.Close()
+		must(rows.Err())
 		out["by_manufacturer"] = by
 	}
 	var none, good, warn, bad int64
@@ -85,9 +86,9 @@ func cpeFilter(q, status string, userID int64) (string, []any) {
 	where := []string{"true"}
 	args := []any{}
 	if q != "" {
-		args = append(args, "%"+strings.ToLower(q)+"%")
-		where = append(where, `(lower(c.serial_number) LIKE $1 OR lower(c.pppoe_username) LIKE $1 OR lower(c.mac_wan) LIKE $1
-			OR host(c.remote_ip) LIKE $1 OR host(c.cgnat_ip) LIKE $1 OR lower(c.product_class) LIKE $1 OR lower(c.manufacturer) LIKE $1 OR lower(COALESCE(sb.name,'')) LIKE $1)`)
+		var c string
+		c, args = searchCPE(q, args)
+		where = append(where, c)
 	}
 	switch status {
 	case "online", "offline", "critical_signal":
@@ -130,7 +131,7 @@ func (s *Server) listCPEs(w http.ResponseWriter, r *http.Request) {
 	const per = 50
 	cond, args := cpeFilter(strings.TrimSpace(r.URL.Query().Get("q")), r.URL.Query().Get("status"), userOf(r).ID)
 	var total int64
-	_ = s.St.DB.QueryRow(r.Context(), `SELECT count(*) FROM cpes c LEFT JOIN subscribers sb ON sb.id=c.subscriber_id WHERE `+cond, args...).Scan(&total)
+	must(s.St.DB.QueryRow(r.Context(), `SELECT count(*) FROM cpes c LEFT JOIN subscribers sb ON sb.id=c.subscriber_id WHERE `+cond, args...).Scan(&total))
 	args = append(args, userOf(r).ID, per, (page-1)*per)
 	rows, err := s.St.DB.Query(r.Context(), `SELECT c.id::text, c.serial_number, c.oui, c.manufacturer, c.product_class, c.software_version,
 			c.pppoe_username, COALESCE(sb.name,''), c.status, c.rx_power, host(c.remote_ip), c.last_inform_at, c.driver_slug, c.first_seen_at,
@@ -151,6 +152,7 @@ func (s *Server) listCPEs(w http.ResponseWriter, r *http.Request) {
 			list = append(list, c)
 		}
 	}
+	must(rows.Err()) // conexão caída no meio não pode parecer lista vazia
 	writeJSON(w, http.StatusOK, map[string]any{"items": list, "total": total, "page": page, "per_page": per})
 }
 
@@ -244,6 +246,7 @@ func (s *Server) cpeMetrics(w http.ResponseWriter, r *http.Request) {
 			out = append(out, p)
 		}
 	}
+	must(rows.Err())
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -293,11 +296,12 @@ func (s *Server) cpeParams(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-var taskPerm = map[string]string{"sync": "cpes.sync", "reboot": "cpes.reboot", "ping": "cpes.diagnostics", "traceroute": "cpes.diagnostics"}
+var taskPerm = map[string]string{"sync": "cpes.sync", "reboot": "cpes.reboot", "ping": "cpes.diagnostics", "traceroute": "cpes.diagnostics",
+	"wifi": "cpes.wifi.write", "pppoe": "cpes.pppoe.write", "firmware": "firmware.manage", "factory_reset": "cpes.factory_reset"}
 
 var diagHost = regexp.MustCompile(`^[A-Za-z0-9.:-]{1,253}$`)
 
-// createTask: ações leves da v1 (Sincronizar agora, Ping, Traceroute, Reiniciar). A tarefa fica na fila e o ACS
+// createTask: ações numa CPE (sincronizar, diagnósticos, reiniciar e as de gestão, em manage.go). A tarefa fica na fila e o ACS
 // pede à CPE que se conecte agora (Connection Request); sem resposta, ela roda no próximo informe periódico.
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	id, ok := cpeID(w, r)
@@ -307,6 +311,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Type string `json:"type"`
 		Host string `json:"host"`
+		manageIn
 	}
 	if err := decode(r, &in); err != nil {
 		fail(w, 400, "bad_request", err.Error())
@@ -335,39 +340,56 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		params = map[string]string{"host": in.Host}
 	}
 	ctx := r.Context()
-	var crURL, crUser string
-	var crPass []byte
-	if err := s.St.DB.QueryRow(ctx, `SELECT connection_request_url, conn_req_user, conn_req_pass_enc FROM cpes WHERE id=$1`, id).Scan(&crURL, &crUser, &crPass); err != nil {
+	var exists bool
+	must(s.St.DB.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM cpes WHERE id=$1)`, id).Scan(&exists))
+	if !exists {
 		fail(w, 404, "not_found", "CPE não encontrada.")
 		return
 	}
+	var secretEnc []byte
+	if manageTask[in.Type] {
+		var msg string
+		if params, secretEnc, msg = s.manageParams(ctx, id, in.Type, in.manageIn); msg != "" {
+			fail(w, 400, "bad_request", msg)
+			return
+		}
+	}
 	var open int
-	_ = s.St.DB.QueryRow(ctx, `SELECT count(*) FROM cpe_tasks WHERE cpe_id=$1 AND type=$2 AND status IN ('queued','running')`, id, in.Type).Scan(&open)
+	must(s.St.DB.QueryRow(ctx, `SELECT count(*) FROM cpe_tasks WHERE cpe_id=$1 AND type=$2 AND status IN ('queued','running')`, id, in.Type).Scan(&open))
 	if open > 0 {
 		fail(w, 409, "already_queued", "Já existe uma ação igual esperando esta CPE.")
 		return
 	}
-	pb, _ := json.Marshal(params)
-	var tid int64
-	if err := s.St.DB.QueryRow(ctx, `INSERT INTO cpe_tasks(cpe_id,type,params,requested_by,expires_at)
-		VALUES($1,$2,$3,$4, now() + interval '30 minutes') RETURNING id`, id, in.Type, nullJSON(pb), u.Name).Scan(&tid); err != nil {
+	tid, err := s.St.AddTask(ctx, store.NewTask{CPEID: id, Type: in.Type, By: u.Name, Params: params, Secret: secretEnc})
+	if err != nil {
 		logErr("createTask", err)
 		fail(w, 500, "db", "Não consegui criar a ação.")
 		return
 	}
 	s.audit(r, "cpe.task."+in.Type, &id, params, "success", "")
-	resp := map[string]any{"id": tid, "status": "queued"}
+	resp := s.callCPE(ctx, id)
+	resp["id"], resp["status"] = tid, "queued"
+	writeJSON(w, http.StatusAccepted, resp)
+}
+
+// callCPE chama a CPE agora (Connection Request) e diz em português o que esperar.
+func (s *Server) callCPE(ctx context.Context, id string) map[string]any {
+	resp := map[string]any{}
+	var crURL, crUser string
+	var crPass []byte
+	if err := s.St.DB.QueryRow(ctx, `SELECT connection_request_url, conn_req_user, conn_req_pass_enc FROM cpes WHERE id=$1`, id).Scan(&crURL, &crUser, &crPass); err != nil {
+		logErr("callCPE", err)
+		crURL = ""
+	}
 	if crURL == "" || crUser == "" || len(crPass) == 0 || s.Q == nil {
 		resp["connection_request"] = "unavailable"
 		resp["message"] = "A ação roda quando a CPE fizer o próximo informe (o ACS ainda não tem as credenciais de Connection Request desta CPE)."
-		writeJSON(w, http.StatusAccepted, resp)
-		return
+		return resp
 	}
 	pass, err := s.St.Box.OpenString(crPass)
 	if err != nil {
 		resp["connection_request"] = "unavailable"
-		writeJSON(w, http.StatusAccepted, resp)
-		return
+		return resp
 	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -382,14 +404,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		resp["connection_request"] = "ok"
 		resp["message"] = "A CPE foi chamada e deve se conectar em alguns segundos."
 	}
-	writeJSON(w, http.StatusAccepted, resp)
-}
-
-func nullJSON(b []byte) any {
-	if len(b) == 0 || string(b) == "null" {
-		return nil
-	}
-	return b
+	return resp
 }
 
 // linkCPE: vínculo manual com assinante (CPE sem PPPoE, roteiro D28) ou volta ao automático.
@@ -464,12 +479,11 @@ func (s *Server) fieldSearch(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "bad_request", "Digite pelo menos 4 caracteres do serial, login ou MAC.")
 		return
 	}
-	mac := strings.NewReplacer(":", "", "-", "", ".", "").Replace(q)
+	cond, args := searchCPE(q, nil)
 	s.jsonRows(w, r, `SELECT c.id, c.serial_number, c.manufacturer, c.product_class, c.pppoe_username, c.status, c.rx_power, c.tx_power,
 			c.last_inform_at, c.wifi, sb.name AS subscriber_name
 		FROM cpes c LEFT JOIN subscribers sb ON sb.id=c.subscriber_id
-		WHERE lower(c.serial_number) LIKE $1 OR lower(c.pppoe_username) LIKE $1 OR replace(lower(c.mac_wan),':','') LIKE $2
-		ORDER BY c.last_inform_at DESC NULLS LAST LIMIT 20`, "%"+q+"%", "%"+mac+"%")
+		WHERE `+cond+` ORDER BY c.last_inform_at DESC NULLS LAST LIMIT 20`, args...)
 }
 
 var _ = store.KeyACSUser

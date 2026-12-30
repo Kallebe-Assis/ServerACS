@@ -126,15 +126,57 @@ func (s *Store) Plan(ctx context.Context, oui, serial string) (CPEPlan, bool, er
 type Task struct {
 	ID     int64           `json:"id"`
 	CPEID  string          `json:"cpe_id"`
-	Type   string          `json:"type"` // sync | reboot | ping | traceroute
+	Type   string          `json:"type"` // sync | reboot | ping | traceroute | wifi | pppoe | firmware | factory_reset
 	Params json.RawMessage `json:"params,omitempty"`
 	Status string          `json:"status"`
+	Result json.RawMessage `json:"result,omitempty"`
 }
+
+const taskCols = `id, cpe_id::text, type, COALESCE(params,'{}'::jsonb), status, COALESCE(result,'{}'::jsonb)`
 
 // OpenTasks devolve as tarefas na fila (não vencidas) da CPE, mais antigas primeiro.
 func (s *Store) OpenTasks(ctx context.Context, cpeID string) ([]Task, error) {
-	rows, err := s.DB.Query(ctx, `SELECT id, cpe_id::text, type, COALESCE(params,'{}'::jsonb), status FROM cpe_tasks
+	return s.tasks(ctx, `SELECT `+taskCols+` FROM cpe_tasks
 		WHERE cpe_id=$1 AND status='queued' AND expires_at > now() ORDER BY id LIMIT 5`, cpeID)
+}
+
+// WaitingTasks devolve as que a CPE já recebeu e que terminam quando ela volta (login PPPoE, firmware).
+func (s *Store) WaitingTasks(ctx context.Context, cpeID string) ([]Task, error) {
+	return s.tasks(ctx, `SELECT `+taskCols+` FROM cpe_tasks
+		WHERE cpe_id=$1 AND status='running' AND type IN ('pppoe','firmware') AND expires_at > now() ORDER BY id`, cpeID)
+}
+
+// RunningTask devolve uma ação em andamento da CPE (nil se já terminou ou é de outra).
+func (s *Store) RunningTask(ctx context.Context, cpeID string, id int64) (*Task, error) {
+	ts, err := s.tasks(ctx, `SELECT `+taskCols+` FROM cpe_tasks WHERE cpe_id=$1 AND id=$2 AND status='running'`, cpeID, id)
+	if err != nil || len(ts) == 0 {
+		return nil, err
+	}
+	return &ts[0], nil
+}
+
+// TaskSecret lê o conteúdo cifrado da ação.
+func (s *Store) TaskSecret(ctx context.Context, id int64) (b []byte, err error) {
+	err = s.DB.QueryRow(ctx, `SELECT secret_enc FROM cpe_tasks WHERE id=$1`, id).Scan(&b)
+	return
+}
+
+// TaskFirmware: o arquivo que uma ação em andamento manda baixar (nil se ela não está mais em andamento).
+func (s *Store) TaskFirmware(ctx context.Context, id int64) (*Firmware, error) {
+	var fid int64
+	err := s.DB.QueryRow(ctx, `SELECT (params->>'firmware_id')::bigint FROM cpe_tasks
+		WHERE id=$1 AND type='firmware' AND status IN ('queued','running') AND expires_at > now()`, id).Scan(&fid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.GetFirmware(ctx, fid)
+}
+
+func (s *Store) tasks(ctx context.Context, q string, args ...any) ([]Task, error) {
+	rows, err := s.DB.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +184,7 @@ func (s *Store) OpenTasks(ctx context.Context, cpeID string) ([]Task, error) {
 	var out []Task
 	for rows.Next() {
 		var t Task
-		if err := rows.Scan(&t.ID, &t.CPEID, &t.Type, &t.Params, &t.Status); err != nil {
+		if err := rows.Scan(&t.ID, &t.CPEID, &t.Type, &t.Params, &t.Status, &t.Result); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -170,6 +212,7 @@ func (s *Store) SetTask(ctx context.Context, id int64, status string, result any
 	}
 	_, err := s.DB.Exec(ctx, `UPDATE cpe_tasks SET status=$2, result=COALESCE($3::jsonb, result), error_code=$4,
 		finished_at = CASE WHEN $2 IN ('done','failed','expired') THEN now() ELSE finished_at END,
+		secret_enc = CASE WHEN $2 IN ('done','failed','expired') THEN NULL ELSE secret_enc END,
 		expires_at = CASE WHEN $2='running' THEN GREATEST(expires_at, now() + interval '10 minutes') ELSE expires_at END
 		WHERE id=$1`, id, status, res, errCode)
 	return err

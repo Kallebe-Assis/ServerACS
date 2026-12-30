@@ -253,6 +253,11 @@ func (w *W) inform(ctx context.Context, m *model.Inform) error {
 			w.event(ctx, id, "reboot_done", nil)
 		}
 	}
+	if bootstrap || prevStatus == "" { // nova ou resetada: aplica o cadastro do serial, se houver
+		if _, err := w.St.QueueProvision(ctx, id, m.Dev.SerialNumber, "configuração automática", true); err != nil {
+			log.Printf("worker: configuração automática de %s: %v", m.Dev.SerialNumber, err)
+		}
+	}
 	return nil
 }
 
@@ -489,7 +494,7 @@ func (w *W) minutely(ctx context.Context) {
 		}
 	}
 	w.DiskGuard(ctx)
-	_, _ = w.St.DB.Exec(ctx, `UPDATE cpe_tasks SET status='expired', finished_at=now(),
+	_, _ = w.St.DB.Exec(ctx, `UPDATE cpe_tasks SET status='expired', finished_at=now(), secret_enc=NULL,
 		error_code = CASE WHEN status='running' THEN 'no_result' ELSE 'cpe_did_not_connect' END
 		WHERE status IN ('queued','running') AND expires_at <= now()`)
 	deg := time.Since(w.lastDeg) >= 15*time.Minute

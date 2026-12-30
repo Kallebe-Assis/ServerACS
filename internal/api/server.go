@@ -99,6 +99,7 @@ func (s *Server) Handler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(recoverer)
 	r.Use(securityHeaders)
+	r.Use(deadline)
 	r.Use(s.panelGate)
 	r.Get("/api/health", s.health) // endereço padrão dos produtos Origem (monitor, Central, instalador)
 	r.Head("/api/health", s.health)
@@ -151,6 +152,16 @@ func (s *Server) Handler() http.Handler {
 				r.With(s.perm("cpes.link")).Put("/cpes/{id}/link", s.linkCPE)
 				r.With(s.perm("cpes.delete")).Delete("/cpes/{id}", s.deleteCPE)
 				r.With(s.perm("field.use")).Get("/field/search", s.fieldSearch)
+
+				r.With(s.perm("firmware.manage")).Get("/firmwares", s.listFirmwares)
+				r.With(s.perm("firmware.manage")).Get("/firmwares/models", s.firmwareModels)
+				r.With(s.perm("firmware.manage")).Post("/firmwares", s.uploadFirmware)
+				r.With(s.perm("firmware.manage")).Delete("/firmwares/{fid}", s.deleteFirmware)
+				r.With(s.perm("ztp.manage")).Get("/provisions", s.listProvisions)
+				r.With(s.perm("ztp.manage")).Post("/provisions", s.saveProvision)
+				r.With(s.perm("ztp.manage")).Put("/provisions/{pid}", s.saveProvision)
+				r.With(s.perm("ztp.manage")).Delete("/provisions/{pid}", s.deleteProvision)
+				r.With(s.perm("ztp.manage")).Post("/provisions/{pid}/apply", s.applyProvision)
 
 				r.With(s.perm("cpes.view")).Get("/alerts", s.listAlerts)
 				r.With(s.perm("cpes.view")).Get("/alerts/summary", s.alertSummary)
@@ -272,6 +283,14 @@ func (s *Server) audit(r *http.Request, action string, cpeID *string, v any, sta
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
+	redis := make(chan error, 1) // ao mesmo tempo: o banco travado não pode gastar o prazo do Redis
+	go func() {
+		if s.Q == nil {
+			redis <- nil
+			return
+		}
+		redis <- s.Q.R.Ping(ctx).Err()
+	}()
 	out := map[string]any{"status": "ok", "version": buildinfo.Version, "commit": buildinfo.Commit, "role": s.Cfg.Role,
 		"db": "ok", "redis": "ok", "updating": s.updating()}
 	code := http.StatusOK
@@ -279,11 +298,9 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		out["status"], out["db"] = "degraded", "indisponível"
 		code = http.StatusServiceUnavailable
 	}
-	if s.Q != nil {
-		if err := s.Q.R.Ping(ctx).Err(); err != nil {
-			out["status"], out["redis"] = "degraded", "indisponível"
-			code = http.StatusServiceUnavailable
-		}
+	if <-redis != nil {
+		out["status"], out["redis"] = "degraded", "indisponível"
+		code = http.StatusServiceUnavailable
 	}
 	writeJSON(w, code, out)
 }
@@ -555,8 +572,10 @@ func (s *Server) Metrics(ctx context.Context) map[string]any {
 	}
 	m["disk_guard"] = s.St.Get(ctx, store.KeyDiskGuard, "0") == "1"
 	if s.Q != nil {
-		m["informs_per_min"] = s.Q.InformsPerMinute(ctx)
-		m["queue_backlog"] = s.Q.Backlog(ctx)
+		rctx, cancel := context.WithTimeout(ctx, 2*time.Second) // Redis fora não pode travar o Painel
+		m["informs_per_min"] = s.Q.InformsPerMinute(rctx)
+		m["queue_backlog"] = s.Q.Backlog(rctx)
+		cancel()
 	}
 	if t, f, err := system.Disk(s.Cfg.DataDir); err == nil && t > 0 {
 		m["disk_free_pct"] = int(f * 100 / t)

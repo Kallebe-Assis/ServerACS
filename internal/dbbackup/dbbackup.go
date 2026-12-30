@@ -139,8 +139,10 @@ func Upload(ctx context.Context, st *store.Store, name string, r io.Reader) (*La
 
 // PgDumpArgs: argumentos extras do pg_dump conforme a configuração (o comando do host pergunta antes de rodar).
 func PgDumpArgs(ctx context.Context, st *store.Store) string {
+	// os arquivos de firmware nunca entram: são grandes e podem ser enviados de novo
+	args := "--exclude-table-data=public.firmware_chunks"
 	if st.Get(ctx, store.KeyBackupNoMetric, "0") == "1" {
-		return "--exclude-table-data=public.cpe_metrics*"
+		args += " --exclude-table-data=public.cpe_metrics*"
 	}
-	return ""
+	return args
 }

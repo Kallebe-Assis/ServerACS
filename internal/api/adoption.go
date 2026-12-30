@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -35,9 +36,13 @@ func (s *Server) adoption(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rows.Close()
+	must(rows.Err())
 	refused := []queue.Refused{}
 	if s.Q != nil {
-		for _, x := range s.Q.ListRefused(ctx) {
+		rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		xs := s.Q.ListRefused(rctx)
+		cancel()
+		for _, x := range xs {
 			var ok bool
 			_ = s.St.DB.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM cpes WHERE remote_ip = $1::inet AND last_inform_at > $2)`, x.IP, x.At).Scan(&ok)
 			if !ok {

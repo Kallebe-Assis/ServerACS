@@ -7,6 +7,9 @@
 //	    todas as CPEs mandam "1 BOOT" de uma vez (volta de energia num bairro): mede vazão, latência e 503
 //	qacs-sim -url … -n 20000 -mode steady -interval 300 -duration 15m -c 2000
 //	    cada CPE informa a cada ~interval s (com espalhamento), como em produção
+//	qacs-sim -url … -mode live -interval 20
+//	    uma CPE só, que guarda o que gravam nela, atende o Connection Request e baixa firmware: para usar o painel
+//	    sem um aparelho
 //
 // No Linux cada CPE usa um IP de origem próprio em 127.x.y.z (-spread-ips), como na rede real; no Windows só
 // 127.0.0.1 costuma funcionar (use -spread-ips=false).
@@ -34,6 +37,7 @@ import (
 	"time"
 
 	"github.com/Kallebe-Assis/ServerACS/internal/cwmp"
+	"github.com/Kallebe-Assis/ServerACS/internal/vcpe"
 )
 
 var (
@@ -42,7 +46,7 @@ var (
 	flPass     = flag.String("pass", "", "senha do ACS")
 	flN        = flag.Int("n", 1000, "quantidade de CPEs")
 	flStart    = flag.Int("start", 0, "primeiro índice (para rodar vários simuladores sem repetir serial)")
-	flMode     = flag.String("mode", "storm", "storm (todas de uma vez) ou steady (informe periódico)")
+	flMode     = flag.String("mode", "storm", "storm (todas de uma vez), steady (informe periódico) ou live (uma CPE que guarda o que gravam)")
 	flC        = flag.Int("c", 200, "sessões simultâneas no máximo (storm)")
 	flInterval = flag.Int("interval", 300, "intervalo de informe em segundos (steady)")
 	flDuration = flag.Duration("duration", 10*time.Minute, "duração (steady)")
@@ -350,6 +354,46 @@ func (c *cpe) session(ctx context.Context, st *stats, events ...string) (retry t
 	return 0, fmt.Errorf("sessão longa demais")
 }
 
+// live: uma CPE com memória. Sai com Ctrl+C.
+func live(ctx context.Context) error {
+	c := vcpe.New(*flURL, *flUser, *flPass, fmt.Sprintf("00EBD8%06X", *flStart+0x4E58B3))
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	c.ConnReqURL = "http://" + l.Addr().String() + "/cr"
+	called := make(chan struct{}, 1)
+	go func() {
+		_ = http.Serve(l, c.ConnReq(func() {
+			select {
+			case called <- struct{}{}:
+			default:
+			}
+		}))
+	}()
+	fmt.Printf("CPE %s no ar, chamada em %s\n", c.Dev.SerialNumber, c.ConnReqURL)
+	ev := []string{}
+	for {
+		if err := c.Session(ctx, ev...); err != nil && ctx.Err() == nil {
+			fmt.Println("sessão:", err)
+		} else if len(c.Log) > 0 {
+			fmt.Println(time.Now().Format("15:04:05"), ev, c.Log)
+		}
+		wait := time.Duration(*flInterval) * time.Second
+		if c.Pending() { // reiniciou, resetou ou trocou de login: volta logo
+			wait = 4 * time.Second
+		}
+		ev = []string{"2 PERIODIC"}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-called:
+			ev = []string{"6 CONNECTION REQUEST"}
+		case <-time.After(wait):
+		}
+	}
+}
+
 func main() {
 	flag.Parse()
 	if *flPass == "" {
@@ -358,6 +402,13 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	if *flMode == "live" {
+		if err := live(ctx); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	st := &stats{}
 	cpes := make([]*cpe, *flN)
 	for i := range cpes {

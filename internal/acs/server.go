@@ -60,6 +60,7 @@ type Server struct {
 	// slots limita os pedidos simultâneos (QACS_CWMP_MAX_SESSIONS); acima disso a CPE recebe 503 + Retry-After
 	// e tenta de novo mais tarde (queda de energia num bairro = milhares de "1 BOOT" juntos).
 	slots       chan struct{}
+	fwSlots     chan struct{} // downloads de firmware ao mesmo tempo
 	Busy503     atomic.Int64
 	lastBusyLog atomic.Int64
 }
@@ -72,7 +73,8 @@ func New(cfg *config.Config, q *queue.Q, st *store.Store, reg *drivers.Registry)
 		n = config.DefaultMaxSessions(cfg.Tier)
 	}
 	return &Server{Cfg: cfg, Q: q, St: st, Drivers: reg, nonceSecret: h[:], lastRefused: map[string]time.Time{},
-		lastNoted: map[string]time.Time{}, noCreds: map[string]int{}, slots: make(chan struct{}, n)}
+		lastNoted: map[string]time.Time{}, noCreds: map[string]int{}, slots: make(chan struct{}, n),
+		fwSlots: make(chan struct{}, firmwareDownloads)}
 }
 
 func (s *Server) getAuth(ctx context.Context) *cwmp.Auth {
@@ -180,6 +182,14 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	addr, ip := remoteAddr(r)
+	if strings.HasPrefix(r.URL.Path, "/firmware/") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+		if !s.allowed(addr) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		s.serveFirmware(w, r, ip)
+		return
+	}
 	if r.Method != http.MethodPost {
 		if r.Method == http.MethodGet && r.URL.Path == "/health" && addr.IsLoopback() {
 			w.WriteHeader(http.StatusOK)
@@ -242,6 +252,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	case "Inform":
 		s.handleInform(ctx, w, r, ip, msg)
 	case "TransferComplete", "AutonomousTransferComplete":
+		if sess != nil && msg.Method == "TransferComplete" {
+			s.transferDone(ctx, sess, msg)
+		}
 		writeXML(w, cwmp.SimpleResponse(msg.ID, msg.Method+"Response"))
 	case "GetRPCMethods":
 		writeXML(w, cwmp.GetRPCMethodsResponse(msg.ID))
@@ -264,13 +277,17 @@ func writeXML(w http.ResponseWriter, b []byte) {
 // ---- sessão ----
 
 type step struct {
-	Kind     string                `json:"k"`           // gpv | spv | reboot
-	Purpose  string                `json:"p"`           // collect | collect_part | settings | settings_part | diag_start | diag_result | reboot
+	Kind     string                `json:"k"`           // gpv | spv | reboot | factory_reset | download
+	Purpose  string                `json:"p"`           // collect | collect_part | settings | settings_part | diag_start | diag_result | reboot | cfg_read | cfg_write | pppoe_check | factory_reset | download
 	Names    []string              `json:"n,omitempty"` // gpv
 	Values   []cwmp.ParameterValue `json:"v,omitempty"` // spv
 	TaskID   int64                 `json:"tid,omitempty"`
 	TaskType string                `json:"tt,omitempty"`
 	Prefix   string                `json:"pre,omitempty"`
+	URL      string                `json:"url,omitempty"` // download
+	File     string                `json:"f,omitempty"`
+	Size     int64                 `json:"sz,omitempty"`
+	Wait     *waiting              `json:"w,omitempty"` // pppoe_check
 	// gravações da v1 pendentes (credenciais Connection Request cifradas e intervalo)
 	CRUser   string `json:"cru,omitempty"`
 	CRPass   []byte `json:"crp,omitempty"`
@@ -291,6 +308,9 @@ type session struct {
 	Steps           []step                `json:"steps"`
 	Cur             *step                 `json:"cur,omitempty"`
 	CollectBuf      []cwmp.ParameterValue `json:"buf,omitempty"`
+	CfgBuf          []cwmp.ParameterValue `json:"cfg,omitempty"` // leituras de antes de gravar
+	Software        string                `json:"sw,omitempty"`
+	Base            string                `json:"base,omitempty"` // endereço por onde a CPE chamou (http://host:porta)
 	SyncTasks       []int64               `json:"sync,omitempty"`
 	MsgID           int                   `json:"mid"`
 	Started         time.Time             `json:"t"`
@@ -369,7 +389,14 @@ func (s *Server) handleInform(ctx context.Context, w http.ResponseWriter, r *htt
 		}
 	}
 	se := &session{ID: newID(), IP: ip, Dev: in.DeviceID, Root: root, DataModel: dm, Driver: drv.Slug, CPEID: plan.ID,
-		ConnReqState: plan.ConnReqState, IntervalState: plan.IntervalState, DesiredInterval: plan.DesiredInterval, Started: time.Now()}
+		ConnReqState: plan.ConnReqState, IntervalState: plan.IntervalState, DesiredInterval: plan.DesiredInterval, Started: time.Now(),
+		Software: strings.TrimSpace(sw), Base: "http://" + r.Host}
+	if r.TLS != nil {
+		se.Base = "https://" + r.Host
+	}
+	if u := s.St.Get(ctx, store.KeyACSPublicURL, ""); r.Host == "" && u != "" {
+		se.Base = strings.TrimSuffix(u, "/")
+	}
 	if in.HasEvent("0 BOOTSTRAP") {
 		// CPE resetada (ou trocou de ACS): o que o ACS gravou nela se perdeu, grava de novo
 		se.ConnReqState, se.IntervalState = "", ""
@@ -385,6 +412,7 @@ func (s *Server) handleInform(ctx context.Context, w http.ResponseWriter, r *htt
 
 	// 1) resultado de diagnóstico que terminou
 	var tasks []store.Task
+	changed := false
 	if known && err == nil {
 		if in.HasEvent("8 DIAGNOSTICS COMPLETE") {
 			if t, _ := s.St.RunningDiagnostic(ctx, plan.ID); t != nil {
@@ -393,10 +421,21 @@ func (s *Server) handleInform(ctx context.Context, w http.ResponseWriter, r *htt
 				}
 			}
 		}
+		if ws, err := s.St.WaitingTasks(ctx, plan.ID); err == nil && len(ws) > 0 {
+			changed = true
+			s.resumeWaiting(ctx, se, ws)
+		}
 		tasks, _ = s.St.OpenTasks(ctx, plan.ID)
 	}
-	// 2) coleta
-	force := in.HasEvent("0 BOOTSTRAP") || in.HasEvent("1 BOOT") || in.HasEvent("6 CONNECTION REQUEST") || !known
+	// 2) configurações pedidas (antes da coleta, para ela já mostrar o resultado) e a coleta
+	for _, t := range tasks {
+		if t.Type == "wifi" || t.Type == "pppoe" {
+			xs := s.manageSteps(ctx, se, drv, t)
+			se.Steps = append(se.Steps, xs...)
+			changed = changed || len(xs) > 0
+		}
+	}
+	force := in.HasEvent("0 BOOTSTRAP") || in.HasEvent("1 BOOT") || in.HasEvent("6 CONNECTION REQUEST") || !known || changed
 	for _, t := range tasks {
 		if t.Type == "sync" {
 			force = true
@@ -421,6 +460,8 @@ func (s *Server) handleInform(ctx context.Context, w http.ResponseWriter, r *htt
 			}
 		case "reboot":
 			se.Steps = append(se.Steps, step{Kind: "reboot", Purpose: "reboot", TaskID: t.ID, TaskType: t.Type})
+		case "firmware", "factory_reset":
+			se.Steps = append(se.Steps, s.manageSteps(ctx, se, drv, t)...)
 		}
 	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: se.ID, Path: "/", HttpOnly: true})
@@ -476,6 +517,12 @@ func (s *Server) next(ctx context.Context, w http.ResponseWriter, se *session) {
 		b = cwmp.SetParameterValues(id, st.Values, "qacs-"+itoa(se.MsgID))
 	case "reboot":
 		b = cwmp.Reboot(id, "qacs-task-"+itoa(int(st.TaskID)))
+	case "factory_reset":
+		b = cwmp.FactoryReset(id)
+	case "download":
+		// marca antes de mandar: a CPE pode começar a baixar antes de responder
+		_ = s.St.WaitTask(ctx, st.TaskID, firmwareWait, waiting{Message: "A CPE recebeu o pedido e está baixando e gravando o firmware.", From: se.Software, SentAt: time.Now()})
+		b = cwmp.Download(id, "qacs-task-"+itoa(int(st.TaskID)), st.URL, st.File, st.Size)
 	}
 	s.save(ctx, se)
 	writeXML(w, b)
@@ -524,6 +571,15 @@ func (s *Server) handleResponse(ctx context.Context, se *session, msg *cwmp.Mess
 		}
 	case "settings", "settings_part":
 		s.settingsDone(ctx, se, cur, "set", "")
+	case "cfg_read":
+		se.CfgBuf = append(se.CfgBuf, msg.Params...)
+		s.readDone(ctx, se, cur)
+	case "cfg_write":
+		s.wrote(ctx, se, cur, msg.Status)
+	case "pppoe_check":
+		s.pppoeCheck(ctx, se, cur, msg.Params)
+	case "factory_reset":
+		_ = s.St.SetTask(ctx, cur.TaskID, "done", map[string]string{"message": "A CPE aceitou voltar ao padrão de fábrica. Ela só reaparece se ainda souber o endereço deste ACS."}, "")
 	case "diag_start":
 		_ = s.St.SetTask(ctx, cur.TaskID, "running", nil, "")
 	case "diag_result":
@@ -575,8 +631,10 @@ func (s *Server) handleFault(ctx context.Context, se *session, cur *step, f *cwm
 		se.Steps = append(parts, se.Steps...)
 	case "settings_part":
 		s.settingsDone(ctx, se, cur, "refused", f.Error())
-	case "diag_start", "diag_result", "reboot":
-		_ = s.St.SetTask(ctx, cur.TaskID, "failed", map[string]string{"message": f.Message}, f.Code)
+	case "cfg_read":
+		s.readDone(ctx, se, cur) // a CPE não tem esse caminho: segue com o que ela mostrou
+	case "diag_start", "diag_result", "reboot", "cfg_write", "factory_reset", "download":
+		s.failTask(ctx, cur.TaskID, faultText(f), f.Code)
 	}
 }
 

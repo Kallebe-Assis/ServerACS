@@ -48,6 +48,7 @@ type Table struct {
 	Channel   string `json:"channel,omitempty"`
 	Enabled   string `json:"enabled,omitempty"`
 	Standard  string `json:"standard,omitempty"`
+	Password  string `json:"password,omitempty"` // Wi-Fi: campo da senha, se a CPE não usa o padrão
 }
 
 // Driver é a definição completa.
@@ -276,8 +277,11 @@ type WiFi struct {
 	SSID    string `json:"ssid,omitempty"`
 	Band    string `json:"band,omitempty"` // 2.4 | 5 | 6 | ""
 	Channel int    `json:"channel,omitempty"`
+	Auto    bool   `json:"auto_channel,omitempty"`
 	Enabled bool   `json:"enabled"`
 	Clients int    `json:"clients"`
+
+	ssidPath, radioPath string // TR-181: onde ficam o nome e o rádio desta rede
 }
 
 // Float lê um valor numérico do resultado.
@@ -466,6 +470,7 @@ func extractWiFi098(t *Table, params []cwmp.ParameterValue) []WiFi {
 		w.Channel, _ = strconv.Atoi(r[t.Channel])
 		w.Clients, _ = strconv.Atoi(r[t.Clients])
 		w.Enabled, _ = parseBool(r[t.Enabled])
+		w.Auto, _ = parseBool(r["AutoChannelEnable"])
 		w.Band = bandOf(w.Channel, r[t.Standard])
 		out = append(out, w)
 	}
@@ -495,12 +500,14 @@ func extractWiFi181(t *Table, params []cwmp.ParameterValue) []WiFi {
 		}
 		s := ssids[si]
 		if s != nil {
-			w.SSID = s["SSID"]
+			w.SSID, w.ssidPath = s["SSID"], "Device.WiFi.SSID."+si+"."
 			ri := refIdx(s["LowerLayers"], "Device.WiFi.Radio.")
 			if ri == "" {
 				ri = si
 			}
 			if rd := radios[ri]; rd != nil {
+				w.radioPath = "Device.WiFi.Radio." + ri + "."
+				w.Auto, _ = parseBool(rd["AutoChannelEnable"])
 				w.Channel, _ = strconv.Atoi(rd["Channel"])
 				w.Band = bandOf(w.Channel, rd["OperatingFrequencyBand"])
 			}

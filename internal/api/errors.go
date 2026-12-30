@@ -1,10 +1,13 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
 	"runtime/debug"
+	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -43,6 +46,11 @@ func recoverer(next http.Handler) http.Handler {
 				panic(x)
 			}
 			if e, ok := x.(saveError); ok {
+				if r.Method == http.MethodGet || r.Method == http.MethodHead {
+					log.Printf("api: %s %s: não leu: %v", r.Method, r.URL.Path, e.err)
+					fail(w, http.StatusServiceUnavailable, "db", msgDBDown)
+					return
+				}
 				log.Printf("api: %s %s: não gravou: %v", r.Method, r.URL.Path, e.err)
 				fail(w, http.StatusServiceUnavailable, "not_saved", msgNotSaved)
 				return
@@ -51,6 +59,24 @@ func recoverer(next http.Handler) http.Handler {
 			fail(w, http.StatusInternalServerError, "internal", "O servidor encontrou um erro inesperado neste pedido. O registro ficou no log do servidor.")
 		}()
 		next.ServeHTTP(w, r)
+	})
+}
+
+// requestLimit: com o banco travado (disco parado, por exemplo) o pedido ficaria pendurado para sempre; assim a pessoa
+// recebe a explicação. Ficam de fora os que demoram de propósito.
+const requestLimit = 20 * time.Second
+
+func deadline(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := strings.TrimPrefix(r.URL.Path, "/api/v1")
+		if p == "/firmwares" && r.Method == http.MethodPost || p == "/cpes/export" || p == "/setup" || p == "/settings/netquasar/test" || p == "/license/refresh" ||
+			strings.HasPrefix(p, "/backup") || strings.HasPrefix(p, "/update") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), requestLimit)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

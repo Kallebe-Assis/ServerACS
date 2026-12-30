@@ -176,12 +176,13 @@ func (s *Server) bulkSync(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	rows.Close()
+	must(rows.Err())
 	s.audit(r, "cpe.task.sync_bulk", nil, map[string]any{"q": in.Q, "status": in.Status, "matched": total, "created": len(ids)}, "success", "")
 	if len(ids) > 0 && s.Q != nil {
 		go s.pokeMany(ids)
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"matched": total, "created": len(ids), "already_queued": total - int64(len(ids)),
-		"message": strconv.Itoa(len(ids)) + " CPE(s) na fila. As que têm Connection Request são chamadas agora, aos poucos; as outras sincronizam no próximo informe."})
+		"message": "Na fila: " + strconv.Itoa(len(ids)) + ". As que têm Connection Request são chamadas agora, aos poucos; as outras sincronizam no próximo informe."})
 }
 
 // pokeMany faz Connection Request em até 5 CPEs ao mesmo tempo, no máximo ~10 por segundo.

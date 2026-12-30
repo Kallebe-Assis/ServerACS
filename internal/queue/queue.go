@@ -38,6 +38,7 @@ func Open(ctx context.Context, url string) (*Q, error) {
 	if err != nil {
 		return nil, fmt.Errorf("QACS_REDIS_URL inválida: %w", err)
 	}
+	opt.ContextTimeoutEnabled = true // sem isto, o prazo de quem chama não vale durante a leitura
 	c := redis.NewClient(opt)
 	deadline := time.Now().Add(2 * time.Minute)
 	for {

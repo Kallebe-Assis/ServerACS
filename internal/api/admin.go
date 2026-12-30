@@ -32,6 +32,7 @@ func (s *Server) listDrivers(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		rows.Close()
+		must(rows.Err())
 	}
 	out := []map[string]any{}
 	for _, d := range s.Drivers.All() {
@@ -311,7 +312,7 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request) {
 
 // AllPermissions: lista fechada (a tela de perfis mostra estas caixas).
 var AllPermissions = []string{"cpes.view", "cpes.sync", "cpes.diagnostics", "cpes.reboot", "cpes.link", "cpes.secrets.view", "cpes.tree",
-	"cpes.delete", "drivers.manage", "alerts.manage", "field.use", "users.manage", "settings.manage", "backups.manage", "audit.view"}
+	"cpes.delete", "cpes.wifi.write", "cpes.pppoe.write", "cpes.factory_reset", "firmware.manage", "ztp.manage", "drivers.manage", "alerts.manage", "field.use", "users.manage", "settings.manage", "backups.manage", "audit.view"}
 
 func (s *Server) updateRole(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
@@ -357,9 +358,10 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 		page = 1
 	}
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	// acts: códigos das ações cujo nome na tela bate com a busca ("Mudou o Wi-Fi")
 	s.jsonRows(w, r, `SELECT a.id, a.actor_type, a.actor_name, a.ip, a.action, a.cpe_id, c.serial_number, a.new_value, a.status, a.error_detail, a.created_at
 		FROM audit_logs a LEFT JOIN cpes c ON c.id = a.cpe_id
 		WHERE ($2 = '' OR a.actor_type = $2)
-			AND ($3 = '' OR strpos(lower(a.actor_name || ' ' || a.ip || ' ' || a.action || ' ' || COALESCE(c.serial_number,'') || ' ' || COALESCE(a.new_value::text,'')), $3) > 0)
-		ORDER BY a.id DESC LIMIT 100 OFFSET $1`, (page-1)*100, r.URL.Query().Get("who"), q)
+			AND ($3 = '' OR a.action = ANY($4) OR strpos(lower(a.actor_name || ' ' || a.ip || ' ' || a.action || ' ' || COALESCE(c.serial_number,'') || ' ' || COALESCE(a.new_value::text,'')), $3) > 0)
+		ORDER BY a.id DESC LIMIT 100 OFFSET $1`, (page-1)*100, r.URL.Query().Get("who"), q, strings.Split(r.URL.Query().Get("acts"), ","))
 }

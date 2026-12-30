@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 )
 
@@ -39,8 +40,9 @@ type Inform struct {
 
 // Fault é um SOAP Fault com o detalhe CWMP (código 9xxx).
 type Fault struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code    string   `json:"code"`
+	Message string   `json:"message"`
+	Params  []string `json:"params,omitempty"` // parâmetros que a CPE recusou, com o código de cada um
 }
 
 func (f *Fault) Error() string { return "CWMP " + f.Code + ": " + f.Message }
@@ -51,7 +53,8 @@ type Message struct {
 	Method string // nome local do primeiro elemento do Body ("Inform", "GetParameterValuesResponse", "Fault"…)
 	Inform *Inform
 	Params []ParameterValue // GetParameterValuesResponse
-	Status int              // SetParameterValuesResponse / AddObject…
+	Status int              // SetParameterValuesResponse / DownloadResponse…: 0 = aplicado, 1 = aceito, aplica depois
+	Key    string           // TransferComplete: CommandKey do Download
 	Fault  *Fault
 	Raw    []byte // corpo do método (para os que não tratamos)
 }
@@ -88,6 +91,14 @@ type gpvRespXML struct {
 	} `xml:"ParameterList"`
 }
 
+type transferXML struct {
+	CommandKey  string `xml:"CommandKey"`
+	FaultStruct struct {
+		Code   string `xml:"FaultCode"`
+		String string `xml:"FaultString"`
+	} `xml:"FaultStruct"`
+}
+
 type statusXML struct {
 	Status int `xml:"Status"`
 }
@@ -99,6 +110,11 @@ type faultXML struct {
 		Fault struct {
 			Code   string `xml:"FaultCode"`
 			String string `xml:"FaultString"`
+			Params []struct {
+				Name   string `xml:"ParameterName"`
+				Code   string `xml:"FaultCode"`
+				String string `xml:"FaultString"`
+			} `xml:"SetParameterValuesFault"`
 		} `xml:"Fault"`
 	} `xml:"detail"`
 }
@@ -184,7 +200,16 @@ func decodeMethod(dec *xml.Decoder, se *xml.StartElement, m *Message) error {
 			return err
 		}
 		m.Params = convPV(x.ParameterList.Items)
-	case "SetParameterValuesResponse", "AddObjectResponse", "DeleteObjectResponse":
+	case "TransferComplete", "AutonomousTransferComplete":
+		var x transferXML
+		if err := dec.DecodeElement(&x, se); err != nil {
+			return err
+		}
+		m.Key = strings.TrimSpace(x.CommandKey)
+		if c := strings.TrimSpace(x.FaultStruct.Code); c != "" && c != "0" {
+			m.Fault = &Fault{Code: c, Message: strings.TrimSpace(x.FaultStruct.String)}
+		}
+	case "SetParameterValuesResponse", "AddObjectResponse", "DeleteObjectResponse", "DownloadResponse":
 		var x statusXML
 		if err := dec.DecodeElement(&x, se); err != nil {
 			return err
@@ -201,6 +226,9 @@ func decodeMethod(dec *xml.Decoder, se *xml.StartElement, m *Message) error {
 		}
 		if f.Message == "" {
 			f.Message = strings.TrimSpace(x.FaultString)
+		}
+		for _, p := range x.Detail.Fault.Params {
+			f.Params = append(f.Params, strings.TrimSpace(p.Name)+" ("+strings.TrimSpace(p.Code)+")")
 		}
 		m.Fault = f
 	default:
@@ -297,6 +325,18 @@ func SetParameterValues(id string, params []ParameterValue, key string) []byte {
 // Reboot pede reinício (a CPE manda "M Reboot" com a CommandKey no próximo Inform).
 func Reboot(id, key string) []byte {
 	return envelope(id, "<cwmp:Reboot><CommandKey>"+esc(key)+"</CommandKey></cwmp:Reboot>")
+}
+
+// FactoryReset pede a volta ao padrão de fábrica.
+func FactoryReset(id string) []byte {
+	return envelope(id, "<cwmp:FactoryReset/>")
+}
+
+// Download manda a CPE baixar e gravar um firmware (o fim vem no TransferComplete, com a mesma CommandKey).
+func Download(id, key, url, file string, size int64) []byte {
+	return envelope(id, "<cwmp:Download><CommandKey>"+esc(key)+"</CommandKey><FileType>1 Firmware Upgrade Image</FileType><URL>"+esc(url)+
+		"</URL><Username></Username><Password></Password><FileSize>"+strconv.FormatInt(size, 10)+"</FileSize><TargetFileName>"+esc(file)+
+		"</TargetFileName><DelaySeconds>0</DelaySeconds><SuccessURL></SuccessURL><FailureURL></FailureURL></cwmp:Download>")
 }
 
 // FaultResponse devolve um Fault do ACS para um pedido da CPE que não aceitamos (8000 = método não suportado).

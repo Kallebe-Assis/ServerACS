@@ -497,7 +497,7 @@ db_up() { # banco no ar (sobe se estiver parado)
 backup_db() { # $1 = motivo
   local f
   f="$DIR/backups/quasaracs-$(date +%Y%m%d-%H%M%S)-$1.dump"
-  dc exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' >"$f"
+  dc exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc --exclude-table-data=firmware_chunks' >"$f"
   [[ -s "$f" ]] && dc exec -T postgres pg_restore -l <"$f" >/dev/null 2>&1 || { rm -f "$f"; return 1; }
   chmod 600 "$f"
   ls -1t "$DIR"/backups/*.dump 2>/dev/null | tail -n +11 | xargs -r rm -f || true

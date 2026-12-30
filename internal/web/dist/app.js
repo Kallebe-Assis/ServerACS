@@ -41,14 +41,16 @@ const dbm = v => v == null ? '—' : (+v).toFixed(2).replace('.', ',') + ' dBm';
 const STATUS = { online: 'Online', offline: 'Offline', critical_signal: 'Sinal crítico' };
 const pill = s => `<span class="pill ${esc(s)}">${esc(STATUS[s] || s)}</span>`;
 const okPill = (v, a, b) => `<span class="pill ${v ? 'online' : ''}">${v ? a : b}</span>`;
-const TASKS = { sync: 'Sincronizar agora', ping: 'Ping', traceroute: 'Traceroute', reboot: 'Reiniciar' };
+const TASKS = { sync: 'Sincronizar agora', ping: 'Ping', traceroute: 'Traceroute', reboot: 'Reiniciar', wifi: 'Wi-Fi', pppoe: 'Login PPPoE', firmware: 'Firmware', factory_reset: 'Padrão de fábrica' };
 const TSTATUS = { queued: 'Na fila', running: 'Rodando', done: 'Concluída', failed: 'Falhou', expired: 'Venceu' };
 
 let expired = false; // a sessão venceu com o painel aberto: a tela de entrada explica e volta para onde a pessoa estava
+// fundo das telas de entrada: órbitas lentas em volta do cartão, como na logo (só enfeite)
+const ORBITS = '<div class="orbits" aria-hidden="true"><i></i><i></i><i></i></div>';
 const AUTH_HEAD = '<div class="auth-logo"><img src="/logo-256.png" width="112" height="112" alt=""><span class="word">Quasar<b>ACS</b></span></div>';
 
 function blocked(msg) {
-  $app.innerHTML = `<div class="center"><div class="card auth">${AUTH_HEAD}<h1>Acesso suspenso</h1>
+  $app.innerHTML = `<div class="center">${ORBITS}<div class="card auth">${AUTH_HEAD}<h1>Acesso suspenso</h1>
     <p class="muted">${esc(msg || 'A licença deste servidor não está liberada na Central NQ.')}</p>
     <p class="small muted">As CPEs continuam sendo atendidas normalmente; só o painel fica bloqueado. Fale com o fornecedor do sistema.</p>
     <button class="btn block" id="retry">Verificar novamente</button></div></div>`;
@@ -64,7 +66,7 @@ async function boot() {
     ME = await api('/auth/me'); enter();
   } catch (e) {
     if (e.message === 'license' || e.message === 'auth') return; // a tela certa já está aberta
-    $app.innerHTML = `<div class="center"><div class="card auth">${AUTH_HEAD}<h1>O painel não abriu</h1><p class="muted">${esc(friendly(e))}</p><p class="small muted">Nova tentativa sozinha em alguns segundos.</p><button class="btn block" id="retry">Tentar agora</button></div></div>`;
+    $app.innerHTML = `<div class="center">${ORBITS}<div class="card auth">${AUTH_HEAD}<h1>O painel não abriu</h1><p class="muted">${esc(friendly(e))}</p><p class="small muted">Nova tentativa sozinha em alguns segundos.</p><button class="btn block" id="retry">Tentar agora</button></div></div>`;
     const b = document.getElementById('retry'), t = setTimeout(() => b.isConnected && boot(), 10000); b.onclick = () => { clearTimeout(t); boot(); };
   }
 }
@@ -78,7 +80,7 @@ const pwField = (id, label, name, auto, extra = '') => `<label for="${id}">${lab
 document.addEventListener('click', e => { const b = e.target.closest('[data-peek]'); if (!b) return; const i = document.getElementById(b.dataset.peek), on = i.type === 'password'; i.type = on ? 'text' : 'password'; b.textContent = on ? 'Ocultar' : 'Mostrar'; b.setAttribute('aria-label', on ? 'Ocultar a senha' : 'Mostrar a senha'); });
 
 function setupScreen() {
-  $app.innerHTML = `<div class="center"><form class="card auth" id="f">${AUTH_HEAD}<h1>Configuração inicial</h1>
+  $app.innerHTML = `<div class="center">${ORBITS}<form class="card auth" id="f">${AUTH_HEAD}<h1>Configuração inicial</h1>
     <p class="muted small">Crie o primeiro administrador. Depois disso esta tela não aparece mais.</p>
     <label for="s-n">Nome</label><input id="s-n" name="name" required autocomplete="name">
     <label for="s-e">E-mail</label><input id="s-e" name="email" type="email" required autocomplete="username">
@@ -94,7 +96,7 @@ function setupScreen() {
 
 function loginScreen() {
   document.title = 'Entrar · QuasarACS';
-  $app.innerHTML = `<div class="center"><form class="card auth" id="f">${AUTH_HEAD}
+  $app.innerHTML = `<div class="center">${ORBITS}<form class="card auth" id="f">${AUTH_HEAD}
     ${expired ? '<div class="banner" role="status">Sua sessão terminou. Entre de novo para continuar de onde parou.</div>' : ''}
     <label for="lg-e">E-mail</label><input id="lg-e" name="email" type="email" required autocomplete="username">
     ${pwField('lg-p', 'Senha', 'password', 'current-password')}<div class="small muted" id="caps" hidden>A tecla Caps Lock está ligada.</div>
@@ -130,6 +132,8 @@ const PAGES = [
   ['/sem-vinculo', 'Sem vínculo', 'cpes.view', pageUnlinked],
   ['/campo', 'Modo Campo', 'field.use', null],
   ['/adocao', 'Adoção', 'settings.manage', pageAdoption],
+  ['/automatica', 'Configuração automática', 'ztp.manage', pageProvisions],
+  ['/firmware', 'Firmware', 'firmware.manage', pageFirmware],
   ['/drivers', 'Drivers', 'cpes.view', pageDrivers],
   ['/usuarios', 'Usuários', 'users.manage', pageUsers],
   ['/configuracoes', 'Configurações', 'settings.manage', pageSettings],
@@ -137,7 +141,7 @@ const PAGES = [
   ['/sistema', 'Sistema', null, pageSystem],
   ['/conta', 'Minha conta', null, pageAccount],
 ];
-const GROUPS = [['', ['/', '/cpes', '/alertas', '/sem-vinculo', '/campo']], ['Configuração', ['/adocao', '/drivers', '/usuarios', '/configuracoes']], ['Registro', ['/auditoria', '/sistema']]];
+const GROUPS = [['', ['/', '/cpes', '/alertas', '/sem-vinculo', '/campo']], ['Configuração', ['/adocao', '/automatica', '/firmware', '/drivers', '/usuarios', '/configuracoes']], ['Registro', ['/auditoria', '/sistema']]];
 const allowed = () => PAGES.filter(x => !x[2] || can(x[2]));
 function go(path) { history.pushState(null, '', path); route(); scrollTo(0, 0); }
 window.addEventListener('popstate', route);
@@ -249,12 +253,13 @@ const EVENTS = { first_seen: 'Primeiro informe', bootstrap: 'Resetada ou reconfi
   signal_critical: 'Sinal ficou crítico', signal_normal: 'Sinal normalizou', pppoe_changed: 'Login PPPoE mudou', acs_write: 'O ACS gravou na CPE' };
 const ACTIONS = { 'auth.login': 'Entrou no painel', 'setup.first_admin': 'Criou o primeiro administrador', 'alert.ack': 'Reconheceu um alerta', 'alert.rule': 'Mudou regra de alerta', 'backup.config_export': 'Baixou o backup de configuração', 'backup.config_import': 'Restaurou configuração',
   'backup.config_send': 'Enviou backup à Central', 'backup.s3_upload': 'Backup enviado ao S3', 'cpe.acs_write': 'Gravou na CPE', 'cpe.delete': 'Apagou CPE', 'cpe.export': 'Baixou a planilha de CPEs', 'cpe.notes': 'Anotou na CPE', 'user.profile': 'Mudou os próprios dados', 'user.sessions_ended': 'Encerrou sessões', 'cpe.link_auto': 'Voltou ao vínculo automático', 'cpe.link_manual': 'Vinculou assinante',
-  'cpe.task.sync': 'Pediu sincronização', 'cpe.task.ping': 'Pediu ping', 'cpe.task.traceroute': 'Pediu traceroute', 'cpe.task.reboot': 'Reiniciou CPE', 'cpe.task.sync_bulk': 'Sincronizou uma lista', 'drivers.delete': 'Apagou driver', 'drivers.import': 'Importou driver',
+  'cpe.task.sync': 'Pediu sincronização', 'cpe.task.ping': 'Pediu ping', 'cpe.task.traceroute': 'Pediu traceroute', 'cpe.task.reboot': 'Reiniciou CPE', 'cpe.task.sync_bulk': 'Sincronizou uma lista', 'cpe.task.wifi': 'Mudou o Wi-Fi', 'cpe.task.pppoe': 'Trocou o login PPPoE', 'cpe.task.firmware': 'Atualizou o firmware', 'cpe.task.factory_reset': 'Voltou CPE ao padrão de fábrica',
+  'firmware.upload': 'Enviou firmware', 'firmware.delete': 'Apagou firmware', 'ztp.save': 'Salvou configuração automática', 'ztp.delete': 'Apagou configuração automática', 'ztp.apply': 'Aplicou configuração automática', 'drivers.delete': 'Apagou driver', 'drivers.import': 'Importou driver',
   'role.update': 'Mudou um perfil', 'settings.acs': 'Mudou ajustes da Adoção', 'settings.backup_s3': 'Mudou o backup no S3', 'settings.netquasar': 'Mudou a integração NetQuasar', 'settings.system': 'Mudou rede ou retenção', 'settings.update_token': 'Mudou o token de atualização',
   'system.disk_guard': 'Guarda de disco', 'system.update': 'Atualizou o servidor', 'user.2fa_disabled': 'Desligou o 2FA', 'user.2fa_enabled': 'Ligou o 2FA', 'user.create': 'Criou usuário', 'user.password_changed': 'Trocou a própria senha', 'user.update': 'Mudou usuário' };
 const LABELS = { manufacturer: 'fabricante', product_class: 'modelo', ip: 'IP', from: 'de', to: 'para', inform_interval: 'intervalo de informe', state: '', value: '', connection_request_credentials: 'credenciais de chamada', fault: 'erro da CPE', host: 'destino', email: 'e-mail',
   rx_power: 'sinal RX', limit: 'limite', serial_number: 'serial', permissions: 'permissões', require_2fa: 'exige 2FA', role_id: 'perfil nº', id: 'nº', active: 'ativo', reset_2fa: '2FA zerado', on: 'ligada', used_pct: 'disco usado (%)', enabled: 'ligado', threshold: 'limite', window_min: 'janela (min)',
-  type: 'tipo', matched: 'CPEs', q: 'busca', status: 'situação', interval: 'intervalo (s)', regenerated_password: 'senha do ACS trocada', login: 'login', removed: 'removido', name: 'nome', sessions: 'sessões', notes: 'anotação', tag: 'versão', message: '' };
+  type: 'tipo', matched: 'CPEs', q: 'busca', status: 'situação', interval: 'intervalo (s)', regenerated_password: 'senha do ACS trocada', login: 'login', removed: 'removido', name: 'nome', sessions: 'sessões', notes: 'anotação', tag: 'versão', message: '', networks: 'redes', index: 'rede nº', ssid: 'nome', band: 'banda (GHz)', password: 'senha nova', channel: 'canal', username: 'login', vlan: 'VLAN', firmware_id: 'arquivo nº', version: 'versão', sha256: 'SHA-256', provision: 'cadastro nº' };
 const WORDS = { set: 'gravado', refused: 'recusado pela CPE', true: 'sim', false: 'não' };
 function human(v) {
   if (v == null || v === '') return '';
@@ -262,11 +267,17 @@ function human(v) {
   if (typeof v === 'object') return Object.entries(v).map(([k, x]) => { const t = human(x), l = LABELS[k] ?? k.replace(/_/g, ' '); return !t ? '' : l ? l + ': ' + t : t; }).filter(Boolean).join(' · ');
   return WORDS[v] || PERMS[v] || STATUS[v] || ALERTS[v] || String(v);
 }
-const TERR = { unsupported: 'O driver desta CPE não faz este diagnóstico.', cpe_did_not_connect: 'A CPE não se conectou a tempo (30 minutos).', no_result: 'A CPE recebeu o pedido, mas não mandou o resultado.' };
+const TERR = { unsupported: 'O driver desta CPE não faz este diagnóstico.', cpe_did_not_connect: 'A CPE não se conectou a tempo (30 minutos).', no_result: 'A CPE recebeu o pedido, mas não mandou o resultado.', not_applied: '', firmware_gone: '' };
+const LATE = { pppoe: 'A CPE recebeu o login novo e não voltou em 30 minutos. Confira o login, a senha e a VLAN; se ela continuar offline, a correção é no local.', firmware: 'A CPE recebeu o pedido, mas não confirmou a gravação em 60 minutos. Confira a versão dela.' };
+// Códigos de recusa do TR-069. O texto original da CPE vai junto, para o suporte do fabricante.
+const CWMP = { 9000: 'a CPE não tem este comando', 9001: 'a CPE não permite', 9002: 'erro interno da CPE', 9003: 'a CPE não aceitou os valores', 9004: 'a CPE está sem recursos para isto agora', 9005: 'este recurso não existe no firmware dela', 9007: 'valor não aceito', 9008: 'a CPE não deixa gravar este parâmetro', 9010: 'a CPE não conseguiu baixar o arquivo', 9016: 'a CPE não alcançou o servidor do arquivo', 9018: 'o arquivo está corrompido ou não serve neste modelo', 9019: 'a CPE recusou o arquivo: sem a assinatura do fabricante' };
 const DIAG = { Error_CannotResolveHostName: 'a CPE não resolveu o nome do destino', Error_MaxHopCountExceeded: 'passou do limite de saltos', Error_Internal: 'erro interno da CPE', Error_Other: 'erro da CPE', Error_NoRouteToHost: 'a CPE não tem rota até o destino' };
 function taskResult(t) {
   const r = t.result || {};
-  if (t.status === 'failed' || t.status === 'expired') return TERR[t.error_code] || (r.message ? 'A CPE recusou: ' + r.message : 'Não foi concluída.');
+  if (t.status === 'failed' || t.status === 'expired') { const m = r.message || '';
+    if (t.error_code === 'no_result' && LATE[t.type]) return LATE[t.type];
+    if (CWMP[t.error_code]) return `Não deu certo: ${CWMP[t.error_code]}. (Resposta da CPE: ${t.error_code} ${m})`;
+    return TERR[t.error_code] || (m ? (t.error_code === 'not_applied' || t.error_code === 'firmware_gone' ? m[0].toUpperCase() + m.slice(1) + (m.endsWith('.') ? '' : '.') : 'A CPE recusou: ' + m) : 'Não foi concluída.'); }
   if (t.status !== 'done') return '';
   const st = r.DiagnosticsState; if (st && /^Error/.test(st)) return 'Não deu certo: ' + (DIAG[st] || st) + '.';
   if (t.type === 'ping' && r.SuccessCount != null) { const ok = +r.SuccessCount, n = ok + (+r.FailureCount || 0);
@@ -293,12 +304,13 @@ const linkDialog = (c, done) => dialogBox({ title: 'Vincular a um assinante', sm
   onOk: async f => { await api(`/cpes/${c.id}/link`, { method: 'PUT', body: { login: f.login.value } }); done(); } });
 const deleteDialog = (c, done) => confirmBox('Apagar esta CPE do painel?', [`${cpeName(c)}, serial ${c.serial_number}.`, 'O histórico, os eventos e as ações dela são apagados e não voltam.', 'Se ela ainda estiver configurada para este ACS, aparece de novo no próximo informe, como CPE nova.'], 'Apagar',
   async () => { await api('/cpes/' + c.id, { method: 'DELETE' }); done(); }, true);
-const cpeMenu = (c, { task, reload, gone, extra = [] }) => [...extra,
+const cpeMenu = (c, { task, reload, gone, extra = [], manage = [] }) => [...extra, ...manage,
   can('cpes.diagnostics') && ['Ping', () => askTask(c, 'ping', task)], can('cpes.diagnostics') && ['Traceroute', () => askTask(c, 'traceroute', task)],
   ['Copiar serial', () => copyText(c.serial_number).then(() => toast('Serial copiado.'))],
   can('cpes.link') && ['Vincular a um assinante', () => linkDialog(c, reload)],
   can('cpes.link') && c.link_source === 'manual' && ['Voltar ao vínculo automático', () => api(`/cpes/${c.id}/link`, { method: 'PUT', body: { auto: true } }).then(reload, e => toast(e.message, true))],
   can('cpes.reboot') && ['Reiniciar', () => askTask(c, 'reboot', task), 'danger'],
+  manage.length > 0 && can('cpes.factory_reset') && ['Voltar ao padrão de fábrica', () => factoryDialog(c, task), 'danger'],
   can('cpes.delete') && ['Apagar do painel', () => deleteDialog(c, gone), 'danger']];
 
 // ---------- páginas ----------
@@ -358,7 +370,7 @@ async function pageCPEs(el) {
   st.onchange = () => { S.status = st.value; S.page = 1; load(); };
   el.querySelector('#csv').onclick = e => total ? downloadBtn(e.currentTarget, () => '/cpes/export?' + query()) : toast('Não há CPEs nesta lista.', true);
   const bulk = el.querySelector('#bulk');
-  if (bulk) bulk.onclick = () => total ? confirmBox('Sincronizar a lista?', [`${total} CPE(s) desta busca serão sincronizadas (até 500 por vez).`, 'Quem não puder ser chamada agora sincroniza no próximo informe.'], 'Sincronizar', async () => {
+  if (bulk) bulk.onclick = () => total ? confirmBox('Sincronizar a lista?', [`${total} ${total === 1 ? 'CPE' : 'CPEs'} desta busca serão sincronizadas (até 500 por vez).`, 'Quem não puder ser chamada agora sincroniza no próximo informe.'], 'Sincronizar', async () => {
     const r = await api('/cpes/bulk-sync', { method: 'POST', body: { q: S.q, status: S.status } }); toast(r.message); }) : toast('Não há CPEs nesta lista.', true);
   await load();
   every(el, 30000, () => L.contains(document.activeElement) ? null : load(true));
@@ -476,7 +488,7 @@ async function pageCPE(el, id) {
     const wc = (c.wifi || []).reduce((n, w) => n + (w.clients || 0), 0), k = (v, l, cls) => `<div class="kpi ${cls || ''}"><div class="v">${v}</div><div class="l">${l}</div></div>`;
     el.querySelector('#kp').innerHTML = k(dbm(c.rx_power), 'Sinal RX', c.status === 'critical_signal' ? 'bad' : '') + k(c.temperature == null ? '—' : esc((+c.temperature).toFixed(1).replace('.', ',')) + ' °C', 'Temperatura') + k(dur(c.pppoe_uptime_s), 'PPPoE conectado há') + k(dur(c.uptime_s), 'Ligada há') + k(c.wifi ? wc : '—', 'Clientes no Wi-Fi') + k(ago(c.last_inform_at), 'Último informe');
     const s = el.querySelector('#sync'); if (s) s.onclick = async () => { let r; const err = await busy(s, async () => { r = await sendTask(id, 'sync'); }, 'Pedido'); if (err) toast(err.message, true); else watch(r); };
-    el.querySelector('#more').onclick = e => openMenu(e, cpeMenu(c, { task: watch, reload: refresh, gone: () => go(cpesURL) }));
+    el.querySelector('#more').onclick = e => openMenu(e, cpeMenu(c, { task: watch, manage: manageMenu(c, watch), reload: refresh, gone: () => go(cpesURL) }));
   };
   const alerts = async () => { const xs = await api('/alerts?cpe=' + id).catch(() => []);
     el.querySelector('#al').innerHTML = xs.map(a => `<div class="banner ${a.severity === 'critical' ? 'bad' : ''}">${alertText(a)} <span class="small muted">desde ${esc(fmtDate(a.opened_at))}</span></div>`).join(''); };
@@ -493,7 +505,7 @@ async function pageCPE(el, id) {
       if (!x) return; if (!watching) watching = { id: x.id, note: '' };
       const active = x.status === 'queued' || x.status === 'running', res = taskResult(x), host = x.params && x.params.host ? ' em ' + x.params.host : '';
       const html = `<div class="card run"><span class="${active ? 'spinner small' : 'mark small ' + (x.status === 'done' ? 'good' : 'bad')}">${active ? '' : x.status === 'done' ? I.ok : I.bad}</span><div class="ver-text"><b>${esc(TASKS[x.type] || x.type)}${esc(host)}</b>
-        <div class="small muted pre">${esc(active ? (x.status === 'running' ? 'A CPE recebeu o pedido. Esperando o resultado.' : watching.note || 'Esperando a CPE se conectar.') : res)}</div></div>${active ? '' : `<button type="button" class="icon-btn" data-free data-close aria-label="Fechar">${I.close}</button>`}</div>`;
+        <div class="small muted pre">${esc(active ? (x.status === 'running' ? (x.result && x.result.message) || 'A CPE recebeu o pedido. Esperando o resultado.' : watching.note || 'Esperando a CPE se conectar.') : res)}</div></div>${active ? '' : `<button type="button" class="icon-btn" data-free data-close aria-label="Fechar">${I.close}</button>`}</div>`;
       if (RUN.dataset.h !== html) { RUN.innerHTML = RUN.dataset.h = html; const b = RUN.querySelector('[data-close]'); if (b) b.onclick = () => { RUN.innerHTML = RUN.dataset.h = ''; }; }
       if (!active) { watching = null; await wait(1500); await refresh().catch(() => {}); return; }
       await wait(n < 60 ? 2000 : 8000);
@@ -508,16 +520,17 @@ async function pageCPE(el, id) {
       ['IP WAN', mono(c.wan_ip)], c.ipv6_prefix && ['Prefixo IPv6', mono(c.ipv6_prefix)], ['IP do informe', mono(c.remote_ip)], ['MAC WAN', mono(c.mac_wan)], ['Sinal TX', dbm(c.tx_power)]])}</div>
       <div class="card"><h3>Equipamento</h3>${kv([['Firmware', esc(c.software_version || '—')], ['Hardware', esc(c.hardware_version || '—')], ['Modelo de dados', esc((c.data_model || '—').toUpperCase())],
       ['Driver', `${esc(c.driver ? c.driver.name : c.driver_slug)} ${c.driver && c.driver.status === 'generic' ? '<span class="tag">genérico</span>' : ''}`], ['CPU e memória', `${res.cpu_pct ?? '—'}% e ${res.mem_pct ?? '—'}%`]])}</div>
-      <div class="card"><h3>Wi-Fi</h3>${(c.wifi || []).length ? `<table><tr><th>Rede</th><th>Banda</th><th>Canal</th><th>Clientes</th></tr>${c.wifi.map(w => `<tr><td class="wrap">${esc(w.ssid || 'rede ' + w.index)}${w.enabled ? '' : ' <span class="tag">desligada</span>'}</td><td>${esc(w.band || '?')} GHz</td><td>${esc(w.channel || '—')}</td><td>${esc(w.clients)}</td></tr>`).join('')}</table>` : '<span class="muted">Nenhuma rede lida.</span>'}</div>
+      <div class="card"><div class="card-t" style="margin-bottom:10px"><h3>Wi-Fi</h3>${can('cpes.wifi.write') && (c.wifi || []).length ? '<button class="btn small" id="wf">Mudar</button>' : ''}</div>${(c.wifi || []).length ? `<table><tr><th>Rede</th><th>Banda</th><th>Canal</th><th>Clientes</th></tr>${c.wifi.map(w => `<tr><td class="wrap">${esc(w.ssid || 'rede ' + w.index)}${w.enabled ? '' : ' <span class="tag">desligada</span>'}</td><td>${esc(w.band || '?')} GHz</td><td>${esc(w.channel || '—')}${w.auto_channel ? ' <span class="small muted">auto</span>' : ''}</td><td>${esc(w.clients)}</td></tr>`).join('')}</table>` : '<span class="muted">Nenhuma rede lida.</span>'}</div>
       <div class="card"><h3>Conversa com o ACS</h3>${kv([['Último informe', fmtDate(c.last_inform_at)], ['Intervalo de informe', `${c.inform_interval_s ? c.inform_interval_s + ' s' : '—'} ${c.interval_state === 'refused' ? '(a CPE recusou a gravação)' : ''}`],
       ['Chamar na hora', esc({ set: 'credenciais gravadas', refused: 'a CPE recusou as credenciais', '': 'credenciais ainda não gravadas' }[c.conn_req_state] || c.conn_req_state)], ['Primeiro informe', fmtDate(c.first_seen_at)]])}</div>
       <div class="card"><div class="card-t"><h3>Anotações</h3>${can('cpes.link') ? `<button class="btn small" id="nt">${c.notes ? 'Editar' : 'Escrever'}</button>` : ''}</div><div class="pre ${c.notes ? '' : 'muted'}">${esc(c.notes || 'Nada anotado. Use para o local da instalação, contato ou avisos ao próximo técnico.')}</div></div></div>`;
+    const wf = T.querySelector('#wf'); if (wf) wf.onclick = () => wifiDialog(c, watch);
     const nt = T.querySelector('#nt'); if (nt) nt.onclick = () => dialogBox({ title: 'Anotações da CPE', small: true, body: `<p style="margin:0">Todos que veem a CPE leem este texto. Não guarde senhas aqui.</p><textarea name="notes" class="plain" rows="7" maxlength="2000" aria-label="Anotações">${esc(c.notes)}</textarea>`,
       onOk: async f => { await api(`/cpes/${id}/notes`, { method: 'PUT', body: { notes: f.notes.value } }); await refresh(); } });
   };
   const tasksTable = ts => { T.innerHTML = `<div class="card flush tbl">${ts.length ? `<table class="fit"><tr class="hd"><th>Ação</th><th>Situação</th><th>Resultado</th><th>Pedida por</th><th>Quando</th></tr>
       ${ts.map(x => `<tr><td>${esc(TASKS[x.type] || x.type)}${x.params && x.params.host ? ' em ' + esc(x.params.host) : ''}</td><td><span class="pill ${esc(x.status)}">${esc(TSTATUS[x.status] || x.status)}</span></td>
-        <td class="pre">${esc(taskResult(x) || '—')}</td><td data-l="Pedida por">${esc(x.requested_by)}</td><td data-l="Quando">${fmtDate(x.created_at)}</td></tr>`).join('')}</table>` : empty('Nenhuma ação ainda', 'Sincronizar, ping, traceroute e reinício aparecem aqui com o resultado.')}</div>`; };
+        <td class="pre">${esc(taskResult(x) || '—')}</td><td data-l="Pedida por">${esc(x.requested_by)}</td><td data-l="Quando">${fmtDate(x.created_at)}</td></tr>`).join('')}</table>` : empty('Nenhuma ação ainda', 'Tudo o que for pedido a esta CPE aparece aqui com o resultado.')}</div>`; };
   const LOAD = {
     geral: async () => general(),
     historico: async () => {
@@ -613,7 +626,7 @@ async function pageUsers(el) {
   const box = el.querySelector('#box');
   if (tab === 'perfis') {
     box.innerHTML = `<div class="grid2">${roles.map(r => `<div class="card"><div class="card-t"><h3>${esc(r.name)}</h3><button class="btn small" data-r="${r.id}">Editar</button></div>
-      <div class="small muted">${us.filter(u => u.role_id === r.id && u.active).length} ativo(s)${r.require_2fa ? ' · exige 2FA' : ''}</div><p style="margin:10px 0 0">${r.builtin === 'admin' ? 'Pode tudo.' : esc(r.permissions.map(x => PERMS[x] || x).join(', ') || 'Nenhuma permissão.')}</p></div>`).join('')}</div>`;
+      <div class="small muted">${us.filter(u => u.role_id === r.id && u.active).length} ${us.filter(u => u.role_id === r.id && u.active).length === 1 ? 'usuário ativo' : 'usuários ativos'}${r.require_2fa ? ' · exige 2FA' : ''}</div><p style="margin:10px 0 0">${r.builtin === 'admin' ? 'Pode tudo.' : esc(r.permissions.map(x => PERMS[x] || x).join(', ') || 'Nenhuma permissão.')}</p></div>`).join('')}</div>`;
     box.querySelectorAll('[data-r]').forEach(b => b.onclick = () => { const r = roles.find(x => x.id === +b.dataset.r), adm = r.builtin === 'admin';
       dialogBox({ title: 'Perfil ' + r.name, body: `<div class="cols"><div><h3>O que pode fazer</h3>${adm ? '<p class="muted">O Administrador sempre pode tudo, para ninguém ficar trancado para fora.</p>' : `<div class="checks">${Object.entries(PERMS).map(([k, v]) => `<label class="check"><input type="checkbox" name="p" value="${k}" ${r.permissions.includes(k) ? 'checked' : ''}> ${esc(v[0].toUpperCase() + v.slice(1))}</label>`).join('')}</div>`}</div>
         <div><h3>Segurança</h3><label class="check"><input type="checkbox" name="require_2fa" ${r.require_2fa ? 'checked' : ''}> Exigir verificação em duas etapas (2FA)</label></div></div>`,
@@ -636,12 +649,13 @@ async function pageUsers(el) {
     onOk: async f => { const d = Object.fromEntries(new FormData(f)); d.role_id = +d.role_id; await api('/users', { method: 'POST', body: d }); again(); } });
 }
 const PERMS = { 'cpes.view': 'ver CPEs', 'cpes.secrets.view': 'ver senhas', 'cpes.sync': 'sincronizar', 'cpes.reboot': 'reiniciar', 'cpes.diagnostics': 'fazer ping e traceroute', 'cpes.tree': 'ver parâmetros (API)', 'cpes.link': 'vincular assinante',
-  'cpes.delete': 'apagar CPE', 'drivers.manage': 'gerenciar drivers', 'alerts.manage': 'reconhecer alertas e mudar regras', 'field.use': 'usar o Modo Campo', 'users.manage': 'gerenciar usuários', 'settings.manage': 'mudar configurações e atualizar', 'backups.manage': 'gerenciar backups', 'audit.view': 'ver auditoria' };
+  'cpes.wifi.write': 'mudar o Wi-Fi', 'cpes.pppoe.write': 'trocar o login PPPoE', 'cpes.factory_reset': 'voltar ao padrão de fábrica', 'firmware.manage': 'enviar e atualizar firmware', 'ztp.manage': 'cadastrar configuração automática', 'cpes.delete': 'apagar CPE', 'drivers.manage': 'gerenciar drivers', 'alerts.manage': 'reconhecer alertas e mudar regras', 'field.use': 'usar o Modo Campo', 'users.manage': 'gerenciar usuários', 'settings.manage': 'mudar configurações e atualizar', 'backups.manage': 'gerenciar backups', 'audit.view': 'ver auditoria' };
 
 async function pageAudit(el) {
   el.innerHTML = `<div class="head"><h2>Auditoria</h2></div><div class="toolbar">${searchBox('', 'Pessoa, IP, serial ou ação')}<select id="who" aria-label="Quem"><option value="user">Feito por pessoas</option><option value="system">Feito pelo sistema</option><option value="">Tudo</option></select></div><div id="list">${bones(8)}</div>`;
   const q = el.querySelector('#q'), who = el.querySelector('#who'), L = el.querySelector('#list'); let rows = [], page = 1, t, turn = 0;
-  const read = p => api(`/audit?page=${p}&who=${who.value}&q=${encodeURIComponent(q.value.trim())}`);
+  const read = p => api(`/audit?page=${p}&who=${who.value}&q=${encodeURIComponent(q.value.trim())}&acts=${acts()}`);
+  const acts = () => { const w = q.value.trim().toLowerCase(); return w ? Object.keys(ACTIONS).filter(k => ACTIONS[k].toLowerCase().includes(w)).join() : ''; };
   const draw = more => { L.innerHTML = rows.length ? `<div class="card flush tbl"><table class="fit"><tr class="hd"><th>Quando</th><th>Quem</th><th>O que fez</th><th>CPE</th><th>Detalhe</th><th>IP</th></tr>
       ${rows.map(a => `<tr><td>${fmtDate(a.created_at)}</td><td class="wrap">${esc((a.actor_name || a.actor_type).replace(/ <.*>$/, ''))}</td><td>${esc(ACTIONS[a.action] || a.action)}${a.status === 'success' ? '' : ' <span class="pill failed">falhou</span>'}</td><td>${a.cpe_id ? cpeLabel(a) : ''}</td>
         <td class="wrap muted">${esc([human(a.new_value), a.error_detail].filter(Boolean).join(' · '))}</td><td class="mono muted">${esc(a.ip)}</td></tr>`).join('')}</table></div>${more ? '<div class="toolbar pager"><button class="btn small" data-free id="more">Carregar mais</button></div>' : ''}` : `<div class="card">${empty('Nenhum registro', q.value ? 'Nada bate com a busca.' : '')}</div>`;
